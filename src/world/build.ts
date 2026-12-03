@@ -1,0 +1,456 @@
+import { ShapeUtils, Vector2 } from 'three';
+import { signedArea } from '../data/clip.ts';
+import { hash01 } from '../data/process.ts';
+import { sampleHeight, type HeightGrid } from '../data/terrain.ts';
+import { isDrivable, ROAD_CLASS, type BuildingData, type RoadData, type TileData } from '../data/types.ts';
+import type { GeomArrays } from './buildTypes.ts';
+
+/** Accumulateur de géométrie non indexée par faces (normales plates) ou indexée. */
+class Geom {
+  pos: number[] = [];
+  nrm: number[] = [];
+  uv: number[] = [];
+  col: number[] = [];
+  info: number[] = [];
+  idx: number[] = [];
+  get count() { return this.pos.length / 3; }
+  vert(x: number, y: number, z: number, nx: number, ny: number, nz: number, u: number, v: number, c: number[], info: number[]) {
+    this.pos.push(x, y, z);
+    this.nrm.push(nx, ny, nz);
+    this.uv.push(u, v);
+    this.col.push(c[0], c[1], c[2]);
+    this.info.push(info[0], info[1], info[2], info[3]);
+    return this.count - 1;
+  }
+  tri(a: number, b: number, c: number) { this.idx.push(a, b, c); }
+  quad(a: number, b: number, c: number, d: number) { this.idx.push(a, b, c, a, c, d); }
+  toArrays(): GeomArrays | null {
+    if (!this.idx.length) return null;
+    return {
+      position: new Float32Array(this.pos),
+      normal: new Float32Array(this.nrm),
+      uv: new Float32Array(this.uv),
+      color: new Float32Array(this.col),
+      info: new Float32Array(this.info),
+      index: new Uint32Array(this.idx),
+    };
+  }
+}
+
+export function pointInPolygon(x: number, z: number, ring: number[]): boolean {
+  let inside = false;
+  const n = ring.length / 2;
+  for (let a = 0, b = n - 1; a < n; b = a++) {
+    const xa = ring[a * 2], za = ring[a * 2 + 1], xb = ring[b * 2], zb = ring[b * 2 + 1];
+    if ((za > z) !== (zb > z) && x < ((xb - xa) * (z - za)) / (zb - za) + xa) inside = !inside;
+  }
+  return inside;
+}
+
+// ---------------------------------------------------------------------------
+// Eau : niveau par polygone, puis abaissement du relief sous la surface.
+// ---------------------------------------------------------------------------
+
+export interface WaterBody { ring: number[]; level: number }
+
+export function computeWater(data: TileData, g: HeightGrid): WaterBody[] {
+  return data.water.map((ring) => {
+    const samples: number[] = [];
+    for (let r = 0; r < g.n; r++) for (let c = 0; c < g.n; c++) {
+      const x = g.minX + c * g.step, z = g.minZ + r * g.step;
+      if (pointInPolygon(x, z, ring)) samples.push(g.h[r * g.n + c]);
+    }
+    if (!samples.length) for (let k = 0; k < ring.length; k += 2) samples.push(sampleHeight(g, ring[k], ring[k + 1]));
+    samples.sort((a, b) => a - b);
+    // Le MNT représente la surface de l'eau : on prend un bas quantile pour ignorer les berges.
+    return { ring, level: samples[Math.floor(samples.length * 0.1)] };
+  });
+}
+
+export function carveWater(g: HeightGrid, water: WaterBody[]) {
+  for (const w of water) {
+    for (let r = 0; r < g.n; r++) for (let c = 0; c < g.n; c++) {
+      const x = g.minX + c * g.step, z = g.minZ + r * g.step;
+      if (pointInPolygon(x, z, w.ring)) g.h[r * g.n + c] = Math.min(g.h[r * g.n + c], w.level - 2);
+    }
+  }
+}
+
+export function buildWater(water: WaterBody[]): GeomArrays | null {
+  const geo = new Geom();
+  for (const w of water) {
+    const contour: Vector2[] = [];
+    for (let k = 0; k < w.ring.length; k += 2) contour.push(new Vector2(w.ring[k], w.ring[k + 1]));
+    const tris = ShapeUtils.triangulateShape(contour, []);
+    const base = geo.count;
+    const y = w.level + 0.15;
+    for (const p of contour) geo.vert(p.x, y, p.y, 0, 1, 0, p.x, p.y, [1, 1, 1], [0, 0, 0, 0]);
+    for (const [a, b, c] of tris) upTri(geo, base + a, base + b, base + c);
+  }
+  return geo.toArrays();
+}
+
+/** Ajoute un triangle en garantissant une normale vers le haut. */
+function upTri(geo: Geom, a: number, b: number, c: number) {
+  const P = geo.pos;
+  const ax = P[a * 3], az = P[a * 3 + 2];
+  const cross = (P[b * 3] - ax) * (P[c * 3 + 2] - az) - (P[b * 3 + 2] - az) * (P[c * 3] - ax);
+  // y = (b-a) × (c-a) composante y = dz_b·dx_c − dx_b·dz_c = −cross
+  if (-cross >= 0) geo.tri(a, b, c); else geo.tri(a, c, b);
+}
+
+// ---------------------------------------------------------------------------
+// Relief
+// ---------------------------------------------------------------------------
+
+export function buildTerrain(g: HeightGrid): GeomArrays {
+  const n = g.n;
+  const position = new Float32Array(n * n * 3);
+  const normal = new Float32Array(n * n * 3);
+  const uv = new Float32Array(n * n * 2);
+  const H = (c: number, r: number) => g.h[Math.min(n - 1, Math.max(0, r)) * n + Math.min(n - 1, Math.max(0, c))];
+  for (let r = 0; r < n; r++) for (let c = 0; c < n; c++) {
+    const k = r * n + c;
+    position[k * 3] = g.minX + c * g.step;
+    position[k * 3 + 1] = g.h[k];
+    position[k * 3 + 2] = g.minZ + r * g.step;
+    const dx = (H(c + 1, r) - H(c - 1, r)) / (2 * g.step);
+    const dz = (H(c, r + 1) - H(c, r - 1)) / (2 * g.step);
+    const len = Math.hypot(dx, 1, dz);
+    normal[k * 3] = -dx / len; normal[k * 3 + 1] = 1 / len; normal[k * 3 + 2] = -dz / len;
+    uv[k * 2] = c / (n - 1);
+    uv[k * 2 + 1] = r / (n - 1);
+  }
+  const index = new Uint32Array((n - 1) * (n - 1) * 6);
+  let p = 0;
+  for (let r = 0; r < n - 1; r++) for (let c = 0; c < n - 1; c++) {
+    const a = r * n + c, b = a + 1, d = a + n, e = d + 1;
+    index[p++] = a; index[p++] = d; index[p++] = b;
+    index[p++] = b; index[p++] = d; index[p++] = e;
+  }
+  return { position, normal, uv, index };
+}
+
+// ---------------------------------------------------------------------------
+// Bâtiments
+// ---------------------------------------------------------------------------
+
+const WALL_PALETTE: Record<number, number[][]> = {
+  // Immeubles : pierre claire, ocres et roses lyonnais.
+  0: [[0.86, 0.80, 0.70], [0.88, 0.74, 0.56], [0.84, 0.64, 0.50], [0.90, 0.84, 0.74], [0.80, 0.70, 0.60], [0.92, 0.78, 0.62], [0.78, 0.55, 0.45], [0.88, 0.86, 0.80]],
+  1: [[0.92, 0.86, 0.74], [0.86, 0.72, 0.58], [0.95, 0.90, 0.82], [0.82, 0.66, 0.52]],
+  2: [[0.80, 0.76, 0.68], [0.74, 0.70, 0.64]],
+  3: [[0.70, 0.72, 0.74], [0.82, 0.82, 0.80], [0.55, 0.58, 0.62], [0.90, 0.90, 0.88]],
+  4: [[0.62, 0.60, 0.58], [0.70, 0.66, 0.60], [0.55, 0.56, 0.58]],
+};
+const ROOF_SLATE = [0.32, 0.34, 0.38];
+const ROOF_TILE = [0.62, 0.32, 0.22];
+const ROOF_FLAT = [0.42, 0.42, 0.42];
+
+function insetRing(ring: number[], d: number): number[] | null {
+  const n = ring.length / 2;
+  const out: number[] = [];
+  for (let k = 0; k < n; k++) {
+    const p = (k - 1 + n) % n, q = (k + 1) % n;
+    const x = ring[k * 2], z = ring[k * 2 + 1];
+    let ax = x - ring[p * 2], az = z - ring[p * 2 + 1];
+    let bx = ring[q * 2] - x, bz = ring[q * 2 + 1] - z;
+    const la = Math.hypot(ax, az), lb = Math.hypot(bx, bz);
+    if (la < 1e-3 || lb < 1e-3) return null;
+    ax /= la; az /= la; bx /= lb; bz /= lb;
+    // normales intérieures (inverse de l'extérieure (-dz, dx))
+    const n1x = az, n1z = -ax, n2x = bz, n2z = -bx;
+    const dot = n1x * n2x + n1z * n2z;
+    if (1 + dot < 0.35) return null;
+    const s = d / (1 + dot);
+    out.push(x + (n1x + n2x) * s, z + (n1z + n2z) * s);
+  }
+  // Validation : mêmes orientations d'arêtes et aire cohérente.
+  for (let k = 0; k < n; k++) {
+    const q = (k + 1) % n;
+    const ox = ring[q * 2] - ring[k * 2], oz = ring[q * 2 + 1] - ring[k * 2 + 1];
+    const ix = out[q * 2] - out[k * 2], iz = out[q * 2 + 1] - out[k * 2 + 1];
+    if (ox * ix + oz * iz <= 0) return null;
+  }
+  const a0 = signedArea(ring), a1 = signedArea(out);
+  if (a1 <= 0 || a1 < a0 * 0.15) return null;
+  for (let k = 0; k < out.length; k += 2) if (!pointInPolygon(out[k], out[k + 1], ring)) return null;
+  return out;
+}
+
+function triangulateRoof(geo: Geom, ring: number[], y: number, color: number[], info: number[]) {
+  const contour: Vector2[] = [];
+  for (let k = 0; k < ring.length; k += 2) contour.push(new Vector2(ring[k], ring[k + 1]));
+  const tris = ShapeUtils.triangulateShape(contour, []);
+  const base = geo.count;
+  for (const p of contour) geo.vert(p.x, y, p.y, 0, 1, 0, p.x, p.y, color, info);
+  for (const [a, b, c] of tris) upTri(geo, base + a, base + b, base + c);
+}
+
+function addFace(geo: Geom, pts: number[][], color: number[], info: number[]) {
+  // pts : 3 ou 4 sommets [x, y, z], ordre antihoraire vu de l'extérieur
+  const [a, b, c] = pts;
+  const ux = b[0] - a[0], uy = b[1] - a[1], uz = b[2] - a[2];
+  const vx = c[0] - a[0], vy = c[1] - a[1], vz = c[2] - a[2];
+  let nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
+  const l = Math.hypot(nx, ny, nz) || 1;
+  nx /= l; ny /= l; nz /= l;
+  const ids = pts.map((p) => geo.vert(p[0], p[1], p[2], nx, ny, nz, p[0] + p[2], p[1], color, info));
+  if (ids.length === 4) geo.quad(ids[0], ids[1], ids[2], ids[3]); else geo.tri(ids[0], ids[1], ids[2]);
+}
+
+export function buildBuildings(list: BuildingData[], g: HeightGrid, collider: ColliderAcc | null): GeomArrays | null {
+  const geo = new Geom();
+  for (const b of list) {
+    const ring = b.pts;
+    const n = ring.length / 2;
+    if (n < 3) continue;
+    let gmin = Infinity, gsum = 0;
+    for (let k = 0; k < n; k++) {
+      const h = sampleHeight(g, ring[k * 2], ring[k * 2 + 1]);
+      gmin = Math.min(gmin, h); gsum += h;
+    }
+    const gavg = gsum / n;
+    const base = b.m ? gavg + b.m : gmin - 0.6;
+    const top = gavg + b.h;
+    if (top - base < 1) continue;
+    const pal = WALL_PALETTE[b.s] ?? WALL_PALETTE[0];
+    const wall = pal[Math.floor(b.r * pal.length) % pal.length];
+    const jitter = 0.94 + hash01(Math.floor(b.r * 1e6)) * 0.08;
+    const wallColor = wall.map((v) => v * jitter);
+    // info : graine, type de face (0 mur, 1 toit plat, 2 pan de toit), style, niveau du sol
+    const wallInfo = [b.r, 0, b.s, gavg];
+
+    let u = 0;
+    for (let k = 0; k < n; k++) {
+      const q = (k + 1) % n;
+      const x0 = ring[k * 2], z0 = ring[k * 2 + 1], x1 = ring[q * 2], z1 = ring[q * 2 + 1];
+      const dx = x1 - x0, dz = z1 - z0;
+      const len = Math.hypot(dx, dz);
+      if (len < 0.01) continue;
+      const nx = -dz / len, nz = dx / len;
+      const a = geo.vert(x0, base, z0, nx, 0, nz, u, base - gavg, wallColor, wallInfo);
+      const bb = geo.vert(x1, base, z1, nx, 0, nz, u + len, base - gavg, wallColor, wallInfo);
+      const c = geo.vert(x1, top, z1, nx, 0, nz, u + len, top - gavg, wallColor, wallInfo);
+      const d = geo.vert(x0, top, z0, nx, 0, nz, u, top - gavg, wallColor, wallInfo);
+      geo.quad(a, bb, c, d);
+      collider?.quad([x0, base, z0], [x1, base, z1], [x1, top, z1], [x0, top, z0]);
+      u += len;
+    }
+
+    // Toiture : brisis « à la lyonnaise » (mansarde) ou croupe, sinon toit plat.
+    const pitched = b.s === 1 || (b.s === 0 && b.h > 9);
+    let inner: number[] | null = null;
+    let rise = 0;
+    if (pitched) {
+      for (const d of [2.6, 1.8, 1.2]) { inner = insetRing(ring, d); if (inner) { rise = b.s === 1 ? d * 0.9 : d * 1.1; break; } }
+    }
+    const roofColor = b.s === 1 || (b.s === 0 && b.r > 0.55) ? ROOF_TILE : b.s === 0 ? ROOF_SLATE : ROOF_FLAT;
+    const rc = roofColor.map((v) => v * (0.9 + b.r * 0.2));
+    if (inner) {
+      const slopeInfo = [b.r, 2, b.s, gavg];
+      for (let k = 0; k < n; k++) {
+        const q = (k + 1) % n;
+        addFace(geo, [
+          [ring[k * 2], top, ring[k * 2 + 1]],
+          [ring[q * 2], top, ring[q * 2 + 1]],
+          [inner[q * 2], top + rise, inner[q * 2 + 1]],
+          [inner[k * 2], top + rise, inner[k * 2 + 1]],
+        ], rc, slopeInfo);
+      }
+      triangulateRoof(geo, inner, top + rise, rc, [b.r, 1, b.s, gavg]);
+    } else {
+      triangulateRoof(geo, ring, top, rc, [b.r, 1, b.s, gavg]);
+    }
+  }
+  return geo.toArrays();
+}
+
+// ---------------------------------------------------------------------------
+// Routes
+// ---------------------------------------------------------------------------
+
+/** Densifie une polyligne (segments ≤ maxLen). */
+function densify(pts: number[], maxLen: number): number[] {
+  const out = [pts[0], pts[1]];
+  for (let k = 2; k < pts.length; k += 2) {
+    const x0 = pts[k - 2], z0 = pts[k - 1], x1 = pts[k], z1 = pts[k + 1];
+    const steps = Math.max(1, Math.ceil(Math.hypot(x1 - x0, z1 - z0) / maxLen));
+    for (let s = 1; s <= steps; s++) out.push(x0 + ((x1 - x0) * s) / steps, z0 + ((z1 - z0) * s) / steps);
+  }
+  return out;
+}
+
+export interface BridgeEnds { [roadIndex: number]: [number, number] }
+
+const SIDEWALK = 2.4;
+const ASPHALT_Y = 0.16;
+const SIDEWALK_Y = 0.09;
+
+export function buildRoads(
+  roads: RoadData[], g: HeightGrid, bridgeEnds: BridgeEnds, collider: ColliderAcc | null,
+): { geom: GeomArrays | null; spawns: number[] } {
+  const geo = new Geom();
+  const spawns: number[] = [];
+  const white = [1, 1, 1];
+
+  roads.forEach((road, ri) => {
+    const pts = densify(road.pts, 5);
+    const n = pts.length / 2;
+    if (n < 2) return;
+    const ends = road.b && road.e ? bridgeEnds[ri] : undefined;
+    const deckY = (x: number, z: number) => {
+      if (!ends || !road.e) return null;
+      const [ex0, ez0, ex1, ez1] = road.e;
+      const dx = ex1 - ex0, dz = ez1 - ez0;
+      const t = Math.min(1, Math.max(0, ((x - ex0) * dx + (z - ez0) * dz) / (dx * dx + dz * dz || 1)));
+      // léger bombé au milieu du pont
+      return ends[0] + (ends[1] - ends[0]) * t + Math.sin(t * Math.PI) * 0.8;
+    };
+    const ground = (x: number, z: number) => deckY(x, z) ?? sampleHeight(g, x, z);
+    const classLift = (8 - road.c) * 0.004;
+
+    const variants: { w: number; y: number; kind: number }[] = [];
+    if (road.c === ROAD_CLASS.pedestrian) variants.push({ w: road.w, y: SIDEWALK_Y + 0.01, kind: 2 });
+    else {
+      if (road.c >= ROAD_CLASS.primary && road.c <= ROAD_CLASS.residential && !road.b) variants.push({ w: road.w + SIDEWALK * 2, y: SIDEWALK_Y, kind: 1 });
+      variants.push({ w: road.w, y: ASPHALT_Y + classLift, kind: 0 });
+    }
+
+    // Repère local de chaque sommet (tangente moyenne, onglet limité).
+    const nrm: number[] = [];
+    const dist: number[] = [0];
+    for (let k = 0; k < n; k++) {
+      const p = Math.max(0, k - 1), q = Math.min(n - 1, k + 1);
+      let tx = pts[q * 2] - pts[p * 2], tz = pts[q * 2 + 1] - pts[p * 2 + 1];
+      const tl = Math.hypot(tx, tz) || 1;
+      tx /= tl; tz /= tl;
+      let scale = 1;
+      if (k > 0 && k < n - 1) {
+        const ax = pts[k * 2] - pts[p * 2], az = pts[k * 2 + 1] - pts[p * 2 + 1];
+        const al = Math.hypot(ax, az) || 1;
+        const cos = (ax * tx + az * tz) / al;
+        scale = Math.min(2, 1 / Math.max(cos, 0.5));
+      }
+      nrm.push(-tz * scale, tx * scale); // gauche
+      if (k > 0) dist.push(dist[k - 1] + Math.hypot(pts[k * 2] - pts[k * 2 - 2], pts[k * 2 + 1] - pts[k * 2 - 1]));
+    }
+
+    for (const vr of variants) {
+      const half = vr.w / 2;
+      const info = [road.c, road.w, road.o ? 1 : 0, vr.kind];
+      let prevL = -1, prevR = -1;
+      for (let k = 0; k < n; k++) {
+        const x = pts[k * 2], z = pts[k * 2 + 1];
+        const lx = x + nrm[k * 2] * half, lz = z + nrm[k * 2 + 1] * half;
+        const rx = x - nrm[k * 2] * half, rz = z - nrm[k * 2 + 1] * half;
+        const ly = (ends ? ground(x, z) : sampleHeight(g, lx, lz)) + vr.y;
+        const ry = (ends ? ground(x, z) : sampleHeight(g, rx, rz)) + vr.y;
+        const L = geo.vert(lx, ly, lz, 0, 1, 0, 0, dist[k], white, info);
+        const R = geo.vert(rx, ry, rz, 0, 1, 0, 1, dist[k], white, info);
+        if (k > 0) {
+          // (prevL, L, R, prevR) : normale vers le haut
+          geo.quad(prevL, L, R, prevR);
+          if (ends && collider && vr.kind === 0) {
+            const P = geo.pos;
+            const v = (i: number) => [P[i * 3], P[i * 3 + 1], P[i * 3 + 2]] as [number, number, number];
+            collider.quad(v(prevR), v(R), v(L), v(prevL));
+          }
+        }
+        prevL = L; prevR = R;
+      }
+    }
+
+    // Tablier de pont : flancs et parapets.
+    if (ends) {
+      const half = road.w / 2;
+      const stone = [0.72, 0.68, 0.62];
+      const sideInfo = [road.c, road.w, 0, 3];
+      for (const side of [1, -1]) {
+        for (let k = 1; k < n; k++) {
+          const ax = pts[(k - 1) * 2] + nrm[(k - 1) * 2] * half * side, az = pts[(k - 1) * 2 + 1] + nrm[(k - 1) * 2 + 1] * half * side;
+          const bx = pts[k * 2] + nrm[k * 2] * half * side, bz = pts[k * 2 + 1] + nrm[k * 2 + 1] * half * side;
+          const ay = ground(pts[(k - 1) * 2], pts[(k - 1) * 2 + 1]) + ASPHALT_Y;
+          const by = ground(pts[k * 2], pts[k * 2 + 1]) + ASPHALT_Y;
+          // ordre selon le côté pour que la face regarde vers l'extérieur
+          const quadPts = (y0a: number, y0b: number, y1a: number, y1b: number) => side < 0
+            ? [[bx, y0b, bz], [ax, y0a, az], [ax, y1a, az], [bx, y1b, bz]]
+            : [[ax, y0a, az], [bx, y0b, bz], [bx, y1b, bz], [ax, y1a, az]];
+          addFace(geo, quadPts(ay - 1.4, by - 1.4, ay + 0.9, by + 0.9), stone, sideInfo);
+          // face intérieure du parapet
+          const inner = side < 0
+            ? [[ax, ay, az], [bx, by, bz], [bx, by + 0.9, bz], [ax, ay + 0.9, az]]
+            : [[bx, by, bz], [ax, ay, az], [ax, ay + 0.9, az], [bx, by + 0.9, bz]];
+          addFace(geo, inner, stone, sideInfo);
+          collider?.quad(inner[0] as never, inner[1] as never, inner[2] as never, inner[3] as never);
+        }
+      }
+    }
+
+    // Points d'apparition sur les voies carrossables (hors ponts).
+    if (isDrivable(road.c) && !road.b && road.c !== ROAD_CLASS.service) {
+      for (let k = 1; k < n - 1; k += 8) {
+        const x = pts[k * 2], z = pts[k * 2 + 1];
+        const heading = Math.atan2(pts[(k + 1) * 2] - pts[(k - 1) * 2], pts[(k + 1) * 2 + 1] - pts[(k - 1) * 2 + 1]);
+        spawns.push(x, sampleHeight(g, x, z) + ASPHALT_Y, z, heading);
+      }
+    }
+  });
+  return { geom: geo.toArrays(), spawns };
+}
+
+/** Rails de tramway : deux files de rails par voie. */
+export function buildRails(trams: number[][], g: HeightGrid): GeomArrays | null {
+  const geo = new Geom();
+  const metal = [0.55, 0.55, 0.58];
+  for (const line of trams) {
+    const pts = densify(line, 4);
+    const n = pts.length / 2;
+    if (n < 2) continue;
+    for (const off of [-0.72, 0.72]) {
+      let pl = -1, pr = -1;
+      for (let k = 0; k < n; k++) {
+        const p = Math.max(0, k - 1), q = Math.min(n - 1, k + 1);
+        let tx = pts[q * 2] - pts[p * 2], tz = pts[q * 2 + 1] - pts[p * 2 + 1];
+        const tl = Math.hypot(tx, tz) || 1; tx /= tl; tz /= tl;
+        const cx = pts[k * 2] - tz * off, cz = pts[k * 2 + 1] + tx * off;
+        const y = sampleHeight(g, cx, cz) + ASPHALT_Y + 0.05;
+        const L = geo.vert(cx - tz * 0.05, y, cz + tx * 0.05, 0, 1, 0, 0, 0, metal, [0, 0, 0, 0]);
+        const R = geo.vert(cx + tz * 0.05, y, cz - tx * 0.05, 0, 1, 0, 1, 0, metal, [0, 0, 0, 0]);
+        if (k > 0) geo.quad(pl, L, R, pr);
+        pl = L; pr = R;
+      }
+    }
+  }
+  return geo.toArrays();
+}
+
+/** Arbres : position au sol + échelle. */
+export function buildTrees(trees: number[], g: HeightGrid): Float32Array {
+  const out = new Float32Array((trees.length / 2) * 4);
+  for (let k = 0, o = 0; k < trees.length; k += 2, o += 4) {
+    const x = trees[k], z = trees[k + 1];
+    out[o] = x; out[o + 1] = sampleHeight(g, x, z); out[o + 2] = z;
+    out[o + 3] = 0.75 + hash01(Math.round(x * 7919 + z * 104729)) * 0.6;
+  }
+  return out;
+}
+
+/** Accumulateur de triangles de collision. */
+export class ColliderAcc {
+  pos: number[] = [];
+  idx: number[] = [];
+  addGrid(t: GeomArrays) {
+    const base = this.pos.length / 3;
+    for (const v of t.position) this.pos.push(v);
+    for (const i of t.index) this.idx.push(base + i);
+  }
+  quad(a: number[], b: number[], c: number[], d: number[]) {
+    const base = this.pos.length / 3;
+    this.pos.push(...a, ...b, ...c, ...d);
+    this.idx.push(base, base + 1, base + 2, base, base + 2, base + 3);
+  }
+  toArrays() {
+    return { position: new Float32Array(this.pos), index: new Uint32Array(this.idx) };
+  }
+}

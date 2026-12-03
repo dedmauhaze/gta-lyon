@@ -1,0 +1,290 @@
+import * as THREE from 'three/webgpu';
+import type RAPIER from '@dimforge/rapier3d-compat';
+import { FAR_RADIUS, NEAR_RADIUS, WORLD_BOUNDS } from '../config.ts';
+import { lonLatToLocal, tileKey, tileOf } from '../geo.ts';
+import type { BuiltTile, GeomArrays } from './buildTypes.ts';
+import type { WorkerRequest, WorkerResponse } from './tileWorker.ts';
+import {
+  createBuildingMaterial, createRailMaterial, createRoadMaterial, createTerrainMaterial, createTreeGeometry,
+  createTreeMaterial, createWaterMaterial,
+} from '../render/materials.ts';
+
+type Lod = 'near' | 'far';
+
+interface Tile {
+  key: string;
+  i: number;
+  j: number;
+  lod: Lod;
+  group: THREE.Group;
+  terrainMat: THREE.Material;
+  texture: THREE.Texture | null;
+  collider: RAPIER.Collider | null;
+  data: BuiltTile;
+}
+
+const [minWX, maxWZ] = lonLatToLocal(WORLD_BOUNDS.west, WORLD_BOUNDS.south);
+const [maxWX, minWZ] = lonLatToLocal(WORLD_BOUNDS.east, WORLD_BOUNDS.north);
+const [minTI, minTJ] = tileOf(minWX, minWZ);
+const [maxTI, maxTJ] = tileOf(maxWX, maxWZ);
+
+function toGeometry(g: GeomArrays): THREE.BufferGeometry {
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(g.position, 3));
+  if (g.normal) geo.setAttribute('normal', new THREE.BufferAttribute(g.normal, 3));
+  if (g.uv) geo.setAttribute('uv', new THREE.BufferAttribute(g.uv, 2));
+  if (g.color) geo.setAttribute('color', new THREE.BufferAttribute(g.color, 3));
+  if (g.info) geo.setAttribute('info', new THREE.BufferAttribute(g.info, 4));
+  geo.setIndex(new THREE.BufferAttribute(g.index, 1));
+  geo.computeBoundingSphere();
+  geo.computeBoundingBox();
+  return geo;
+}
+
+/**
+ * Streaming de la ville par tuiles autour d'un point focal.
+ * - LOD « near » (rayon NEAR_RADIUS) : routes, rails, collisions, orthophoto HD.
+ * - LOD « far » (jusqu'à FAR_RADIUS) : relief, orthophoto basse résolution, bâtiments.
+ */
+export class TileManager {
+  readonly root = new THREE.Group();
+  readonly tiles = new Map<string, Tile>();
+  private pending = new Map<string, Lod>();
+  private queue: { i: number; j: number; lod: Lod; d: number }[] = [];
+  private workers: Worker[] = [];
+  private nextWorker = 0;
+  private readonly maxInFlight = 4;
+  private center: [number, number] = [Infinity, Infinity];
+  private readonly buildingMat = createBuildingMaterial();
+  private readonly roadMat = createRoadMaterial();
+  private readonly waterMat = createWaterMaterial();
+  private readonly railMat = createRailMaterial();
+  private readonly treeGeo = createTreeGeometry();
+  private readonly treeMat = createTreeMaterial();
+  /** Appelé quand une tuile change (minicarte, apparition). */
+  onTileChange: (() => void) | null = null;
+  errors = 0;
+
+  constructor(private world: RAPIER.World, private rapier: typeof RAPIER, private anisotropy: number) {
+    this.root.name = 'city';
+    const n = Math.max(1, Math.min(3, (navigator.hardwareConcurrency || 4) - 2));
+    for (let k = 0; k < n; k++) {
+      const w = new Worker(new URL('./tileWorker.ts', import.meta.url), { type: 'module' });
+      w.onmessage = (ev: MessageEvent<WorkerResponse>) => this.onMessage(ev.data);
+      this.workers.push(w);
+    }
+  }
+
+  /** Nombre de tuiles proches prêtes autour du point focal (pour l'écran de chargement). */
+  readiness(): { ready: number; total: number } {
+    const [ci, cj] = this.center;
+    let ready = 0, total = 0;
+    for (let dj = -NEAR_RADIUS; dj <= NEAR_RADIUS; dj++) for (let di = -NEAR_RADIUS; di <= NEAR_RADIUS; di++) {
+      total++;
+      if (this.tiles.get(tileKey(ci + di, cj + dj))?.lod === 'near') ready++;
+    }
+    return { ready, total };
+  }
+
+  isNearReady(x: number, z: number): boolean {
+    const [i, j] = tileOf(x, z);
+    return this.tiles.get(tileKey(i, j))?.lod === 'near';
+  }
+
+  update(x: number, z: number) {
+    const [ci, cj] = tileOf(x, z);
+    if (ci !== this.center[0] || cj !== this.center[1]) {
+      this.center = [ci, cj];
+      this.retarget(ci, cj);
+    }
+    this.pump();
+  }
+
+  private wanted(ci: number, cj: number): Map<string, { i: number; j: number; lod: Lod; d: number }> {
+    const out = new Map<string, { i: number; j: number; lod: Lod; d: number }>();
+    for (let dj = -FAR_RADIUS; dj <= FAR_RADIUS; dj++) for (let di = -FAR_RADIUS; di <= FAR_RADIUS; di++) {
+      const i = ci + di, j = cj + dj;
+      if (i < minTI || i > maxTI || j < minTJ || j > maxTJ) continue;
+      const d = Math.max(Math.abs(di), Math.abs(dj));
+      out.set(tileKey(i, j), { i, j, lod: d <= NEAR_RADIUS ? 'near' : 'far', d: Math.hypot(di, dj) });
+    }
+    return out;
+  }
+
+  private retarget(ci: number, cj: number) {
+    const want = this.wanted(ci, cj);
+    // Déchargement / rétrogradation.
+    for (const [key, t] of this.tiles) {
+      const w = want.get(key);
+      if (!w) this.unload(t);
+      else if (w.lod === 'far' && t.lod === 'near') this.dropNearDetail(t);
+    }
+    for (const [key, lod] of this.pending) {
+      if (!want.has(key)) {
+        this.pending.delete(key);
+        for (const w of this.workers) w.postMessage({ type: 'cancel', key } satisfies WorkerRequest);
+      } else if (lod !== want.get(key)!.lod) this.pending.delete(key);
+    }
+    this.queue = [...want.values()]
+      .filter((w) => {
+        const key = tileKey(w.i, w.j);
+        const t = this.tiles.get(key);
+        return (!t || (w.lod === 'near' && t.lod === 'far')) && this.pending.get(key) !== w.lod;
+      })
+      // Proches d'abord, puis par distance.
+      .sort((a, b) => (a.lod === b.lod ? a.d - b.d : a.lod === 'near' ? -1 : 1));
+  }
+
+  private pump() {
+    while (this.pending.size < this.maxInFlight && this.queue.length) {
+      const w = this.queue.shift()!;
+      const key = tileKey(w.i, w.j);
+      this.pending.set(key, w.lod);
+      const worker = this.workers[this.nextWorker++ % this.workers.length];
+      worker.postMessage({ type: 'build', i: w.i, j: w.j, lod: w.lod } satisfies WorkerRequest);
+    }
+  }
+
+  private onMessage(msg: WorkerResponse) {
+    if (msg.type === 'error') {
+      console.warn(`[tuile ${msg.key}]`, msg.message);
+      this.errors++;
+      if (this.pending.get(msg.key) === msg.lod) {
+        this.pending.delete(msg.key);
+        // Nouvelle tentative plus tard.
+        const [i, j] = msg.key.split('_').map(Number);
+        setTimeout(() => {
+          const want = this.wanted(this.center[0], this.center[1]).get(msg.key);
+          if (want && !this.pending.has(msg.key) && this.tiles.get(msg.key)?.lod !== want.lod) this.queue.push({ i, j, lod: want.lod, d: want.d });
+        }, 4000);
+      }
+      return;
+    }
+    const t = msg.tile;
+    if (this.pending.get(t.key) !== t.lod) { t.ortho?.close(); return; }
+    this.pending.delete(t.key);
+    const old = this.tiles.get(t.key);
+    if (old) this.unload(old);
+    this.add(t);
+    this.onTileChange?.();
+  }
+
+  private add(data: BuiltTile) {
+    const group = new THREE.Group();
+    group.name = `tile_${data.key}`;
+    let texture: THREE.Texture | null = null;
+    if (data.ortho) {
+      texture = new THREE.Texture(data.ortho as unknown as HTMLImageElement);
+      texture.flipY = false;
+      texture.colorSpace = THREE.SRGBColorSpace;
+      texture.anisotropy = this.anisotropy;
+      texture.generateMipmaps = true;
+      texture.minFilter = THREE.LinearMipmapLinearFilter;
+      texture.wrapS = texture.wrapT = THREE.ClampToEdgeWrapping;
+      texture.needsUpdate = true;
+    }
+    const terrainMat = createTerrainMaterial(texture);
+    const terrain = new THREE.Mesh(toGeometry(data.terrain), terrainMat);
+    terrain.receiveShadow = true;
+    terrain.name = 'terrain';
+    group.add(terrain);
+
+    if (data.buildings) {
+      const m = new THREE.Mesh(toGeometry(data.buildings), this.buildingMat);
+      m.castShadow = true;
+      m.receiveShadow = true;
+      m.name = 'buildings';
+      group.add(m);
+    }
+    if (data.roads) {
+      const m = new THREE.Mesh(toGeometry(data.roads), this.roadMat);
+      m.receiveShadow = true;
+      m.name = 'roads';
+      group.add(m);
+    }
+    if (data.rails) {
+      const m = new THREE.Mesh(toGeometry(data.rails), this.railMat);
+      m.receiveShadow = true;
+      group.add(m);
+    }
+    if (data.water) {
+      const m = new THREE.Mesh(toGeometry(data.water), this.waterMat);
+      m.receiveShadow = true;
+      m.name = 'water';
+      group.add(m);
+    }
+    const nTrees = data.trees.length / 4;
+    if (nTrees) {
+      const inst = new THREE.InstancedMesh(this.treeGeo, this.treeMat, nTrees);
+      const mtx = new THREE.Matrix4(), q = new THREE.Quaternion(), s = new THREE.Vector3(), p = new THREE.Vector3();
+      const up = new THREE.Vector3(0, 1, 0);
+      for (let k = 0; k < nTrees; k++) {
+        const o = k * 4;
+        q.setFromAxisAngle(up, (data.trees[o] * 13.37 + data.trees[o + 2] * 7.1) % (Math.PI * 2));
+        s.setScalar(data.trees[o + 3]);
+        p.set(data.trees[o], data.trees[o + 1] - 0.2, data.trees[o + 2]);
+        inst.setMatrixAt(k, mtx.compose(p, q, s));
+      }
+      inst.castShadow = true;
+      inst.receiveShadow = true;
+      inst.computeBoundingSphere();
+      group.add(inst);
+    }
+
+    let collider: RAPIER.Collider | null = null;
+    if (data.collider && data.collider.index.length) {
+      const desc = this.rapier.ColliderDesc.trimesh(data.collider.position, data.collider.index)
+        .setFriction(1.0);
+      collider = this.world.createCollider(desc);
+    }
+
+    this.root.add(group);
+    this.tiles.set(data.key, { key: data.key, i: data.i, j: data.j, lod: data.lod, group, terrainMat, texture, collider, data });
+  }
+
+  /** Passage near → far sans recharger : on retire collisions, routes et rails. */
+  private dropNearDetail(t: Tile) {
+    if (t.collider) { this.world.removeCollider(t.collider, false); t.collider = null; }
+    for (const name of ['roads']) {
+      const m = t.group.getObjectByName(name) as THREE.Mesh | undefined;
+      if (m) { m.geometry.dispose(); t.group.remove(m); }
+    }
+    t.lod = 'far';
+  }
+
+  private unload(t: Tile) {
+    this.tiles.delete(t.key);
+    this.root.remove(t.group);
+    t.group.traverse((o) => {
+      if ((o as THREE.Mesh).isMesh && !(o as THREE.InstancedMesh).isInstancedMesh) (o as THREE.Mesh).geometry.dispose();
+      if ((o as THREE.InstancedMesh).isInstancedMesh) (o as THREE.InstancedMesh).dispose();
+    });
+    t.terrainMat.dispose();
+    t.texture?.dispose();
+    (t.data.ortho as ImageBitmap | null)?.close?.();
+    if (t.collider) this.world.removeCollider(t.collider, false);
+  }
+
+  /** Point de route le plus proche (pour faire apparaître le véhicule). */
+  nearestSpawn(x: number, z: number): [number, number, number, number] | null {
+    let best: [number, number, number, number] | null = null;
+    let bestD = Infinity;
+    for (const t of this.tiles.values()) {
+      const s = t.data.spawns;
+      for (let k = 0; k < s.length; k += 4) {
+        const d = (s[k] - x) ** 2 + (s[k + 2] - z) ** 2;
+        if (d < bestD) { bestD = d; best = [s[k], s[k + 1], s[k + 2], s[k + 3]]; }
+      }
+    }
+    return best;
+  }
+
+  stats() {
+    let tris = 0;
+    for (const t of this.tiles.values()) t.group.traverse((o) => {
+      const m = o as THREE.Mesh;
+      if (m.isMesh && m.geometry.index) tris += (m.geometry.index.count / 3) * ((o as THREE.InstancedMesh).count ?? 1);
+    });
+    return { tiles: this.tiles.size, pending: this.pending.size, queued: this.queue.length, tris };
+  }
+}
