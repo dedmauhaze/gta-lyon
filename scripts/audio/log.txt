@@ -1,0 +1,35 @@
+HTTP 429 You are making too many requests to the API.
+Please follow the best practices at https://www.mediawiki.org/wiki/Wikimedia_APIs/Rate_limits.
+If you are unsure how to get the access you need, contact bot-traffic@wikimedia.org.
+
+request-id: 5b234208-9e08-4038-b479-38bd7b6a2ac9
+engine 246 résultats, 246 sous licence libre
+HTTP 429 You are making too many requests to the API.
+Please follow the best practices at https://www.mediawiki.org/wiki/Wikimedia_APIs/Rate_limits.
+If you are unsure how to get the access you need, contact bot-traffic@wikimedia.org.
+
+request-id: 2e51f4dc-7a75-4abb-bc34-10a76e7e8cb2
+HTTP 429 You are making too many requests to the API.
+Please follow the best practices at https://www.mediawiki.org/wiki/Wikimedia_APIs/Rate_limits.
+If you are unsure how to get the access you need, contact bot-traffic@wikimedia.org.
+
+request-id: 9889387c-7e39-412f-94ac-9573e003556b
+HTTP 429 You are making too many requests to the API.
+Please follow the best practices at https://www.mediawiki.org/wiki/Wikimedia_APIs/Rate_limits.
+If you are unsure how to get the access you need, contact bot-traffic@wikimedia.org.
+
+request-id: 356700c3-7f62-42ff-8ef4-78ab13c7aef9
+HTTP 429 You are making too many requests to the API.
+Please follow the best practices at https://www.mediawiki.org/wiki/Wikimedia_APIs/Rate_limits.
+If you are unsure how to get the access you need, contact bot-traffic@wikimedia.org.
+
+request-id: f0112f5c-5797-43f4-bdda-496ea6e14881
+file:///home/runner/work/gta-lyon/gta-lyon/scripts/audio/discover.mjs:24
+  throw new Error(`Commons API: ${url}`);
+        ^
+
+Error: Commons API: https://commons.wikimedia.org/w/api.php?format=json&formatversion=2&origin=*&action=query&prop=imageinfo&titles=File%3AEmergence-of-Functional-Flexibility-in-Infant-Vocalizations-of-the-First-3-Months-Audio2.oga%7CFile%3AFerrari+Portofino+-+engine+and+exhaust+sound+%28YouTube+jNiYO5AYVlQ%29.opus%7CFile%3AMcLaren+765LT+-+engine+and+exhaust+sound+%28YouTube+5oSRv66QFW0%29.opus%7CFile%3AMercedes-Benz+CLS+-+engine+and+exhaust+sound+%28YouTube+PkavtO-x9Ls%29.opus%7CFile%3AFerrari+296+GTB+with+Novitec+exhaust+-+engine+and+exhaust+sound+%28YouTube+7E+ruEcRw9s%29.opus%7CFile%3A2025-02-04+Judy+Rhatigan+from+Dunnamaggin.opus&iiprop=url%7Csize%7Cmime%7Cextmetadata%7Cmetadata&iiextmetadatafilter=LicenseShortName%7CArtist%7CImageDescription
+    at api (file:///home/runner/work/gta-lyon/gta-lyon/scripts/audio/discover.mjs:24:9)
+    at async file:///home/runner/work/gta-lyon/gta-lyon/scripts/audio/discover.mjs:38:15
+
+Node.js v22.23.5
