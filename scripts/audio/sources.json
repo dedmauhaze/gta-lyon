@@ -4,16 +4,9 @@
   "title": "File:Seat Ibiza - engine and exhaust sound (YouTube nfhooHn6Mqw).opus",
   "file": "engine-1800.flac",
   "start": 169.0,
-  "dur": 3.0,
-  "rpm": 1815
- },
- {
-  "kind": "engine",
-  "title": "File:Seat Ibiza - engine and exhaust sound (YouTube nfhooHn6Mqw).opus",
-  "file": "engine-2500.flac",
-  "start": 140.1,
-  "dur": 2.6,
-  "rpm": 2490
+  "dur": 2.4,
+  "rpm": 1815,
+  "rms": 0.16
  },
  {
   "kind": "engine",
@@ -21,7 +14,8 @@
   "file": "engine-3450.flac",
   "start": 102.0,
   "dur": 3.0,
-  "rpm": 3456
+  "rpm": 3456,
+  "rms": 0.16
  },
  {
   "kind": "engine",
@@ -29,7 +23,8 @@
   "file": "engine-4050.flac",
   "start": 20.0,
   "dur": 3.0,
-  "rpm": 4044
+  "rpm": 4044,
+  "rms": 0.16
  },
  {
   "kind": "city",

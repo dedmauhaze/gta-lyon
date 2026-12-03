@@ -2,7 +2,7 @@
 // revérifie leur licence, les découpe en boucles sans couture (FLAC mono) et écrit
 // public/audio/manifest.json + public/audio/CREDITS.md. Nécessite ffmpeg.
 import { execFileSync } from 'node:child_process';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 
 const API = 'https://commons.wikimedia.org/w/api.php';
 const UA = 'lyon-open-world-audio-bake/1.0 (GitHub Actions)';
@@ -30,8 +30,8 @@ function decode(path, start, dur, rate = RATE) {
   return new Float32Array(raw.buffer, raw.byteOffset, raw.byteLength / 4);
 }
 
-/** Boucle sans couture : la fin (xf s) est fondue sur le début, puis normalisation de crête. */
-function makeLoop(pcm, xf, peak, rate = RATE) {
+/** Boucle sans couture : la fin (xf s) est fondue sur le début, puis normalisation (crête, ou RMS si rms). */
+function makeLoop(pcm, xf, peak, rate = RATE, rms = 0) {
   const n = Math.round(xf * rate);
   const len = pcm.length - n;
   const out = pcm.slice(0, len);
@@ -39,9 +39,9 @@ function makeLoop(pcm, xf, peak, rate = RATE) {
     const t = i / n;
     out[i] = pcm[len + i] * Math.cos(t * Math.PI / 2) + pcm[i] * Math.sin(t * Math.PI / 2);
   }
-  let max = 0;
-  for (const v of out) max = Math.max(max, Math.abs(v));
-  const g = max > 0 ? peak / max : 1;
+  let max = 0, sq = 0;
+  for (const v of out) { max = Math.max(max, Math.abs(v)); sq += v * v; }
+  const g = max === 0 ? 1 : rms ? Math.min(rms / Math.sqrt(sq / out.length), 0.95 / max) : peak / max;
   for (let i = 0; i < out.length; i++) out[i] *= g;
   return out;
 }
@@ -52,6 +52,7 @@ function encode(pcm, file, rate = RATE) {
 }
 
 const sources = JSON.parse(await readFile('scripts/audio/sources.json', 'utf8'));
+await rm(OUT, { recursive: true, force: true });
 await mkdir(OUT, { recursive: true });
 await mkdir('/tmp/audio-src', { recursive: true });
 const manifest = { engine: [], credits: [] };
@@ -70,7 +71,7 @@ for (const s of sources) {
   const src = seen.get(s.title);
   const xf = s.xfade ?? Math.min(0.25, s.dur * 0.15);
   const rate = s.rate ?? RATE;
-  encode(makeLoop(decode(src.path, s.start, s.dur + xf, rate), xf, s.peak ?? 0.7, rate), s.file, rate);
+  encode(makeLoop(decode(src.path, s.start, s.dur + xf, rate), xf, s.peak ?? 0.7, rate, s.rms), s.file, rate);
   if (s.kind === 'engine') manifest.engine.push({ file: s.file, rpm: s.rpm });
   else manifest[s.kind] = s.file;
   console.log('✔', s.file);

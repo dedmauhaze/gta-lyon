@@ -24,9 +24,10 @@ Paramètre d'URL `?h=14` pour choisir l'heure de départ.
 | `src/data` | Requêtes Overpass, conversion OSM → données de tuile, relief et orthophoto IGN (WMS) |
 | `src/world` | Génération des maillages dans un Web Worker, streaming des tuiles et LOD |
 | `src/render` | Renderer WebGPU (repli WebGL 2 automatique), ciel physique, ombres, matériaux procéduraux (TSL) |
-| `src/game` | Véhicule (Rapier, raycast vehicle), caméra, entrées, son moteur synthétisé |
+| `src/game` | Véhicule (Rapier, raycast vehicle), caméra, entrées, son (boucles moteur enregistrées, ambiance) |
 | `src/ui` | Minicarte |
 | `scripts/bake.ts` | Précalcul des tuiles OSM dans `public/tiles/osm/` |
+| `scripts/audio/` | Téléchargement (Wikimedia Commons), vérification de licence et découpe des sons dans `public/audio/` |
 
 - La ville est découpée en tuiles de 500 m. Autour du joueur : 3×3 tuiles en détail complet
   (routes, collisions, orthophoto 2048 px), puis un anneau lointain (relief, bâtiments, orthophoto 512 px).
@@ -54,3 +55,6 @@ sont servies en priorité par le site.
 - Relief (RGE ALTI) et orthophotos (BD ORTHO) © IGN, Licence Ouverte Etalab 2.0 — https://geoservices.ign.fr/
 - Bibliothèques : Three.js (MIT), Rapier (Apache-2.0).
 - Aucun asset propriétaire : véhicule, arbres et matériaux sont générés procéduralement.
+- Sons : enregistrements libres de Wikimedia Commons, détail et licences dans `public/audio/CREDITS.md`.
+  Pour en changer, modifiez `scripts/audio/sources.json` : le workflow « Sons (licences libres) » revérifie la licence,
+  découpe des boucles sans couture et régénère `public/audio/`.
