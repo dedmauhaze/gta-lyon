@@ -1,6 +1,25 @@
-HTTP 429 → nouvel essai dans 29 s
+HTTP 429 → nouvel essai dans 14 s
 engine 147 résultats, 147 sous licence libre
-tyres 3 résultats, 3 sous licence libre
+HTTP 429 → nouvel essai dans 40 s
+tyres 148 résultats, 147 sous licence libre
 HTTP 429 → nouvel essai dans 41 s
-wind 62 résultats, 62 sous licence libre
-city 90 résultats, 90 sous licence libre
+wind 128 résultats, 128 sous licence libre
+HTTP 429 → nouvel essai dans 41 s
+city 125 résultats, 125 sous licence libre
+✔ scripts/audio/analysis/00.flac File:Seat Ibiza - engine and exhaust sound (YouTube nfhooHn6Mqw).opus
+✔ scripts/audio/analysis/01.flac File:Volkswagen Golf Mk7 with Armytrix exhaust - engine and exhaust sound (YouTube bmz77UUEUqc).opus
+✔ scripts/audio/analysis/02.flac File:Hyundai i30 - engine and exhaust sound (YouTube UMEzIFEhfjo).opus
+✔ scripts/audio/analysis/03.flac File:Kia Ceed - engine and exhaust sound (YouTube g1jq9DLf0l8).opus
+✔ scripts/audio/analysis/04.flac File:Mazda Mazda3 - engine and exhaust sound (YouTube UqHNv5Th0Do).opus
+✔ scripts/audio/analysis/05.flac File:Audi S1 - engine and exhaust sound (YouTube 2axudw2mPHk).opus
+✔ scripts/audio/analysis/06.flac File:Alpine A310 - engine and exhaust sound (Flickr 4654131683).flac
+✔ scripts/audio/analysis/07.flac File:2006 Porsche Cayman S engine sound.wav
+✔ scripts/audio/analysis/08.flac File:Maserati GranTurismo S Exhaust.ogg
+✔ scripts/audio/analysis/09.flac File:Volvo V70 - engine and exhaust sound (YouTube IGWL1Lnlsns).opus
+✔ scripts/audio/analysis/10.flac File:Fiat 600 - engine and exhaust sound (YouTube gmpbu ALM98).opus
+✔ scripts/audio/analysis/11.flac File:Rover Mini - engine and exhaust sound (YouTube ZHldlI5F9Io).opus
+✔ scripts/audio/analysis/12.flac File:Sunday in the city street noise1.ogg
+✔ scripts/audio/analysis/13.flac File:Karlova 0001.ogg
+✔ scripts/audio/analysis/14.flac File:Tram sound in Lyon, France.ogg
+✔ scripts/audio/analysis/15.flac File:Wind in Swedish pine forest at 25 mps.ogg
+✔ scripts/audio/analysis/16.flac File:Windy breath.ogg
