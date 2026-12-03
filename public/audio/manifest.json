@@ -1,0 +1,35 @@
+{
+ "engine": [
+  {
+   "file": "engine-1800.flac",
+   "rpm": 1815
+  },
+  {
+   "file": "engine-2500.flac",
+   "rpm": 2490
+  },
+  {
+   "file": "engine-3450.flac",
+   "rpm": 3456
+  },
+  {
+   "file": "engine-4050.flac",
+   "rpm": 4044
+  }
+ ],
+ "credits": [
+  {
+   "title": "Seat Ibiza - engine and exhaust sound (YouTube nfhooHn6Mqw).opus",
+   "artist": "Dj BBL (YouTube)",
+   "license": "CC BY 3.0",
+   "url": "https://commons.wikimedia.org/wiki/File:Seat_Ibiza_-_engine_and_exhaust_sound_(YouTube_nfhooHn6Mqw).opus"
+  },
+  {
+   "title": "Sunday in the city street noise1.ogg",
+   "artist": "cori",
+   "license": "Public domain",
+   "url": "https://commons.wikimedia.org/wiki/File:Sunday_in_the_city_street_noise1.ogg"
+  }
+ ],
+ "city": "city.flac"
+}
