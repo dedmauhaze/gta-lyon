@@ -7,23 +7,26 @@ const UA = 'lyon-open-world-audio-bake/1.0 (GitHub Actions)';
 const OK = /^(cc0|public domain|pd|cc by(-sa)? [1-4]\.0)/i;
 
 const queries = {
-  engine: ['car engine', 'engine idle', 'engine revving', 'car interior engine', 'exhaust sound car', 'motor revving', 'accelerating car', 'car acceleration', 'engine rpm'],
-  tyres: ['tire squeal', 'tyre screech', 'skid car', 'drift car sound'],
-  wind: ['wind noise', 'wind blowing', 'car driving interior'],
-  city: ['street ambience', 'city traffic', 'traffic noise', 'Lyon street', 'Paris street sound', 'urban ambience'],
+  engine: ['engine and exhaust sound', 'car engine', 'engine revving', 'engine idle'],
+  tyres: ['tire squeal', 'tyre screech'],
+  wind: ['wind noise', 'wind blowing'],
+  city: ['street ambience', 'city traffic', 'Lyon'],
 };
 
 async function api(params) {
   const url = `${API}?${new URLSearchParams({ format: 'json', formatversion: '2', origin: '*', ...params })}`;
-  for (let i = 0; i < 4; i++) {
-    const res = await fetch(url, { headers: { 'User-Agent': UA } });
+  for (let i = 0; i < 8; i++) {
+    await sleep(1500);
+    const res = await fetch(url, { headers: { 'User-Agent': UA, 'Api-User-Agent': UA } });
     if (res.ok) return res.json();
-    console.warn('HTTP', res.status, (await res.text()).slice(0, 300));
-    await new Promise((r) => setTimeout(r, 2000 * (i + 1)));
+    const wait = Number(res.headers.get('retry-after')) || 10 * (i + 1);
+    console.warn('HTTP', res.status, '→ nouvel essai dans', wait, 's');
+    await sleep(wait * 1000);
   }
   throw new Error(`Commons API: ${url}`);
 }
 
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const strip = (s = '') => s.replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim().slice(0, 240);
 const out = {};
 for (const [group, list] of Object.entries(queries)) {
@@ -34,9 +37,9 @@ for (const [group, list] of Object.entries(queries)) {
   }
   const files = [];
   const arr = [...titles];
-  for (let i = 0; i < arr.length; i += 40) {
+  for (let i = 0; i < arr.length; i += 20) {
     const r = await api({
-      action: 'query', prop: 'imageinfo', titles: arr.slice(i, i + 40).join('|'),
+      action: 'query', prop: 'imageinfo', titles: arr.slice(i, i + 20).join('|'),
       iiprop: 'url|size|mime|extmetadata|metadata', iiextmetadatafilter: 'LicenseShortName|Artist|ImageDescription',
     });
     for (const p of r.query.pages) {
