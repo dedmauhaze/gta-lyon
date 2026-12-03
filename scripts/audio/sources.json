@@ -1,0 +1,44 @@
+[
+ {
+  "kind": "engine",
+  "title": "File:Seat Ibiza - engine and exhaust sound (YouTube nfhooHn6Mqw).opus",
+  "file": "engine-1800.flac",
+  "start": 169.0,
+  "dur": 3.0,
+  "rpm": 1815
+ },
+ {
+  "kind": "engine",
+  "title": "File:Seat Ibiza - engine and exhaust sound (YouTube nfhooHn6Mqw).opus",
+  "file": "engine-2500.flac",
+  "start": 140.1,
+  "dur": 2.6,
+  "rpm": 2490
+ },
+ {
+  "kind": "engine",
+  "title": "File:Seat Ibiza - engine and exhaust sound (YouTube nfhooHn6Mqw).opus",
+  "file": "engine-3450.flac",
+  "start": 102.0,
+  "dur": 3.0,
+  "rpm": 3456
+ },
+ {
+  "kind": "engine",
+  "title": "File:Seat Ibiza - engine and exhaust sound (YouTube nfhooHn6Mqw).opus",
+  "file": "engine-4050.flac",
+  "start": 20.0,
+  "dur": 3.0,
+  "rpm": 4044
+ },
+ {
+  "kind": "city",
+  "title": "File:Sunday in the city street noise1.ogg",
+  "file": "city.flac",
+  "start": 38.0,
+  "dur": 24.0,
+  "xfade": 1.5,
+  "rate": 22050,
+  "peak": 0.5
+ }
+]

@@ -24,15 +24,15 @@ async function info(title) {
 }
 
 /** Décode un extrait en PCM float mono. */
-function decode(path, start, dur) {
+function decode(path, start, dur, rate = RATE) {
   const raw = execFileSync('ffmpeg', ['-v', 'error', '-ss', String(start), '-t', String(dur), '-i', path,
-    '-ac', '1', '-ar', String(RATE), '-af', 'highpass=f=25', '-f', 'f32le', '-'], { maxBuffer: 1 << 28 });
+    '-ac', '1', '-ar', String(rate), '-af', 'highpass=f=25', '-f', 'f32le', '-'], { maxBuffer: 1 << 28 });
   return new Float32Array(raw.buffer, raw.byteOffset, raw.byteLength / 4);
 }
 
 /** Boucle sans couture : la fin (xf s) est fondue sur le début, puis normalisation de crête. */
-function makeLoop(pcm, xf, peak) {
-  const n = Math.round(xf * RATE);
+function makeLoop(pcm, xf, peak, rate = RATE) {
+  const n = Math.round(xf * rate);
   const len = pcm.length - n;
   const out = pcm.slice(0, len);
   for (let i = 0; i < n; i++) {
@@ -46,8 +46,8 @@ function makeLoop(pcm, xf, peak) {
   return out;
 }
 
-function encode(pcm, file) {
-  execFileSync('ffmpeg', ['-v', 'error', '-y', '-f', 'f32le', '-ar', String(RATE), '-ac', '1', '-i', '-',
+function encode(pcm, file, rate = RATE) {
+  execFileSync('ffmpeg', ['-v', 'error', '-y', '-f', 'f32le', '-ar', String(rate), '-ac', '1', '-i', '-',
     '-c:a', 'flac', '-sample_fmt', 's16', '-compression_level', '8', OUT + file], { input: Buffer.from(pcm.buffer) });
 }
 
@@ -69,7 +69,8 @@ for (const s of sources) {
   }
   const src = seen.get(s.title);
   const xf = s.xfade ?? Math.min(0.25, s.dur * 0.15);
-  encode(makeLoop(decode(src.path, s.start, s.dur + xf), xf, s.peak ?? 0.7), s.file);
+  const rate = s.rate ?? RATE;
+  encode(makeLoop(decode(src.path, s.start, s.dur + xf, rate), xf, s.peak ?? 0.7, rate), s.file, rate);
   if (s.kind === 'engine') manifest.engine.push({ file: s.file, rpm: s.rpm });
   else manifest[s.kind] = s.file;
   console.log('✔', s.file);
