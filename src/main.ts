@@ -39,7 +39,7 @@ async function main() {
   }
   const savedQuality = (() => { try { return localStorage.getItem('quality') as Quality | null; } catch { return null; } })();
   if (savedQuality && savedQuality !== r.quality) r.setQuality(savedQuality);
-  r.setHour(Number(new URLSearchParams(location.search).get("h")) || 17.5);
+  r.setHour(Number(new URLSearchParams(location.search).get("h")) || 15);
 
   const tiles = new TileManager(world, RAPIER, r.renderer.getMaxAnisotropy?.() ?? 8);
   r.scene.add(tiles.root);

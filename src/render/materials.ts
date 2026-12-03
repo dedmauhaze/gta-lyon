@@ -1,7 +1,7 @@
 import * as THREE from 'three/webgpu';
 import {
   abs, attribute, cameraViewMatrix, clamp, float, floor, fract, fwidth, hash, max, min, mix, mx_noise_float,
-  normalize, positionWorld, smoothstep, step, time, uniform, uv, vec2, vec3, vec4, vertexColor,
+  normalize, normalWorld, positionWorld, smoothstep, step, time, uniform, uv, vec2, vec3, vec4, vertexColor,
 } from 'three/tsl';
 
 /** Facteur nuit (0 = jour, 1 = nuit) partagé par les matériaux émissifs. */
@@ -62,7 +62,7 @@ export function createBuildingMaterial(): THREE.MeshStandardNodeMaterial {
   const ledge = band(f.y, 0.0, 0.05, aa).mul(s0.add(s2)).mul(detail).mul(0.25);
   // Salissures : bas des murs et bruit à grande échelle.
   const grime = mx_noise_float(positionWorld.mul(vec3(0.15, 0.6, 0.15))).mul(0.06)
-    .add(smoothstep(4.0, 0.0, uv().y).mul(-0.08));
+    .add(float(1).sub(smoothstep(0.0, 4.0, uv().y)).mul(-0.08));
   const wall = base.rgb.mul(float(1).add(grime)).mul(float(1).sub(ledge));
 
   const glassTint = mix(vec3(0.10, 0.13, 0.16), vec3(0.16, 0.20, 0.22), winSeed);
@@ -153,7 +153,10 @@ export function createTerrainMaterial(map: THREE.Texture | null): THREE.MeshStan
   if (map) {
     // Léger contraste + grain de détail au sol proche.
     const grain = mx_noise_float(vec3(positionWorld.xz.mul(1.5), 0)).mul(0.06).add(1);
-    m.colorNode = vec4(THREE.TSL.texture(map).rgb.pow(1.12).mul(1.05).mul(grain), 1);
+    // Pentes raides (berges, talus) : maçonnerie plutôt qu'une orthophoto étirée.
+    const steep = float(1).sub(smoothstep(0.55, 0.85, normalWorld.y));
+    const stone = vec3(0.42, 0.40, 0.37).mul(mx_noise_float(positionWorld.mul(0.8)).mul(0.12).add(1));
+    m.colorNode = vec4(mix(THREE.TSL.texture(map).rgb.pow(1.12).mul(1.05).mul(grain), stone, steep), 1);
   }
   return m;
 }
