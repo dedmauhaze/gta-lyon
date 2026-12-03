@@ -30,6 +30,7 @@ jobs:
           set -o pipefail
           {
             node scripts/audio/discover.mjs
+            [ ! -f scripts/audio/analyze.json ] || node scripts/audio/analyze.mjs
             [ ! -f scripts/audio/sources.json ] || node scripts/audio/build.mjs
           } 2>&1 | tee scripts/audio/log.txt
       - name: Commit des sons

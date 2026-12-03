@@ -8,9 +8,9 @@ const OK = /^(cc0|public domain|pd|cc by(-sa)? [1-4]\.0)/i;
 
 const queries = {
   engine: ['engine and exhaust sound', 'car engine', 'engine revving', 'engine idle'],
-  tyres: ['tire squeal', 'tyre screech'],
-  wind: ['wind noise', 'wind blowing'],
-  city: ['street ambience', 'city traffic', 'Lyon'],
+  tyres: ['tire squeal', 'tyre screech', 'skid', 'screech', 'burnout', 'drift', 'brake squeal'],
+  wind: ['wind noise', 'road noise', 'highway driving', 'car interior', 'driving car'],
+  city: ['street ambience', 'city traffic', 'street noise', 'traffic'],
 };
 
 async function api(params) {
