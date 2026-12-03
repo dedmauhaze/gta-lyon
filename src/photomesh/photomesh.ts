@@ -35,6 +35,10 @@ const SETTINGS: Record<Quality, { sse: number; minGE: number; budget: number; ma
 
 /** Mailles grossières (vues de loin) : texture réduite pour économiser la mémoire vidéo. */
 const COARSE_GE = 2.4;
+/** Distance (m) à laquelle le seuil d'erreur écran double. */
+const HORIZON = 500;
+/** Au-delà (m), plus de raffinement : le brouillard masque les détails. */
+const MAX_REFINE_DIST = 2500;
 
 const tmpBox = new THREE.Box3();
 const ZERO = vec3(0, 0, 0);
@@ -246,7 +250,8 @@ export class PhotoMesh {
       return false;
     }
     const sse = (n.ge * this.K) / Math.max(d, 0.5);
-    const refine = inF && n.children.length > 0 && sse > maxSSE && n.ge > minGE;
+    // Seuil plus tolérant au loin (horizon dans le brouillard) : beaucoup moins de tuiles pour une différence invisible.
+    const refine = inF && n.children.length > 0 && sse > maxSSE * (1 + d / HORIZON) && n.ge > minGE && d < MAX_REFINE_DIST;
     if (!refine) return this.take(n, d, inF, true);
 
     const mark = this.sel.length;

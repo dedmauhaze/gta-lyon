@@ -20,7 +20,7 @@ page.on('pageerror', (e) => log.push(`[pageerror] ${e.message}`));
 
 const info = () => page.evaluate(() => document.getElementById('info')?.textContent + ' | ' + document.getElementById('loading-text')?.textContent);
 const shot = async (name) => {
-  const jpg = await page.screenshot({ path: `shots/${name}.jpg`, type: 'jpeg', quality: 72 });
+  const jpg = await page.screenshot({ path: `shots/${name}.jpg`, type: 'jpeg', quality: 72, timeout: 120_000 });
   log.push(`[shot] ${name} :: ${(await info()).replace(/\n/g, ' / ')}`);
   // Copie dans le journal (les artefacts ne sont pas toujours téléchargeables).
   if (process.env.SHOTS_IN_LOG) console.log(`@@SHOT ${name} ${jpg.toString('base64')}`);
