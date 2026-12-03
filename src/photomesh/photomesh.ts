@@ -27,9 +27,10 @@ interface Want { n: PNode; pri: number }
 
 /** Réglages par niveau de qualité : seuil d'erreur écran (px), erreur géométrique minimale, budget de tuiles, texture max. */
 const SETTINGS: Record<Quality, { sse: number; minGE: number; budget: number; maxTex: number; inFlight: number }> = {
-  low: { sse: 32, minGE: 1.2, budget: 140, maxTex: 512, inFlight: 4 },
-  medium: { sse: 20, minGE: 0.6, budget: 260, maxTex: 1024, inFlight: 6 },
-  high: { sse: 12, minGE: 0.3, budget: 420, maxTex: 1024, inFlight: 8 },
+  // minGE 1.2 ≈ tuiles de 70 m (~7 cm/pixel) ; 0.6 ≈ 35 m (~3,5 cm/pixel). Les feuilles (18 m) sont inutiles en conduite.
+  low: { sse: 40, minGE: 2.4, budget: 120, maxTex: 512, inFlight: 4 },
+  medium: { sse: 28, minGE: 1.2, budget: 220, maxTex: 1024, inFlight: 6 },
+  high: { sse: 18, minGE: 0.6, budget: 360, maxTex: 1024, inFlight: 8 },
 };
 
 /** Mailles grossières (vues de loin) : texture réduite pour économiser la mémoire vidéo. */
