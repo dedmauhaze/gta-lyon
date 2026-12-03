@@ -27,6 +27,10 @@ export class Renderer {
   hour = 15;
   quality: Quality = 'medium';
   backendName = '';
+  /** Rendu photoréaliste (photomaillage) : tone mapping neutre, brouillard plus lointain. */
+  photo = false;
+  /** Teinte appliquée au photomaillage (éclairage déjà « cuit » dans les photos) selon l'heure. */
+  readonly photoTint = new THREE.Color(1, 1, 1);
 
   constructor(private canvas: HTMLCanvasElement) {
     this.renderer = new THREE.WebGPURenderer({ canvas, antialias: false, powerPreference: 'high-performance' });
@@ -86,6 +90,14 @@ export class Renderer {
     this.resize();
   }
 
+  setPhotoMode(on: boolean) {
+    this.photo = on;
+    // Tone mapping neutre : les couleurs des photos restent quasi identiques (ACES les assombrit et les désature).
+    this.renderer.toneMapping = on ? THREE.NeutralToneMapping : THREE.ACESFilmicToneMapping;
+    this.buildPipeline();
+    this.setHour(this.hour);
+  }
+
   private buildPipeline() {
     const scenePass = pass(this.scene, this.camera);
     scenePass.setMRT(mrt({ output, emissive }));
@@ -129,9 +141,15 @@ export class Renderer {
     nightFactor.value = 1 - THREE.MathUtils.smoothstep(this.sunDir.y, -0.1, 0.06);
 
     const fog = this.scene.fog as THREE.Fog;
+    fog.near = this.photo ? 600 : 300;
+    fog.far = this.photo ? 3200 : 1150;
     const dayFog = new THREE.Color(0xc5d2dc).lerp(new THREE.Color(0xe0b79a), golden * 0.7);
     fog.color.copy(new THREE.Color(0x0d1320).lerp(dayFog, day));
-    this.renderer.toneMappingExposure = 0.5 + 0.12 * day;
+    this.renderer.toneMappingExposure = this.photo ? 0.75 + 0.25 * day : 0.5 + 0.12 * day;
+    // Photos prises en plein jour d'été : on les ramène à leur luminosité d'origine le jour,
+    // on les réchauffe au couchant et on les assombrit (teinte bleutée) la nuit.
+    const photoDay = new THREE.Color(1, 1, 1).lerp(new THREE.Color(1, 0.78, 0.6), golden * 0.55).multiplyScalar(1 - 0.25 * golden);
+    this.photoTint.setRGB(0.07, 0.08, 0.13).lerp(photoDay, day).multiplyScalar(1 / this.renderer.toneMappingExposure);
 
     if (Math.abs(this.hour - this.lastEnvHour) > 0.25) this.updateEnvironment();
   }

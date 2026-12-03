@@ -28,6 +28,9 @@ const [maxWX, minWZ] = lonLatToLocal(WORLD_BOUNDS.east, WORLD_BOUNDS.north);
 const [minTI, minTJ] = tileOf(minWX, minWZ);
 const [maxTI, maxTJ] = tileOf(maxWX, maxWZ);
 
+/** Maillages remplacés par le photomaillage quand il est actif. */
+const PROCEDURAL = new Set(['terrain', 'buildings', 'roads', 'rails', 'trees']);
+
 function toGeometry(g: GeomArrays): THREE.BufferGeometry {
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.BufferAttribute(g.position, 3));
@@ -64,6 +67,8 @@ export class TileManager {
   /** Appelé quand une tuile change (minicarte, apparition). */
   onTileChange: (() => void) | null = null;
   errors = 0;
+  /** Photomaillage actif : la géométrie procédurale (relief, bâtiments, routes, arbres) est masquée, les collisions restent. */
+  private photo = false;
 
   constructor(private world: RAPIER.World, private rapier: typeof RAPIER, private anisotropy: number) {
     this.root.name = 'city';
@@ -205,6 +210,7 @@ export class TileManager {
     if (data.rails) {
       const m = new THREE.Mesh(toGeometry(data.rails), this.railMat);
       m.receiveShadow = true;
+      m.name = 'rails';
       group.add(m);
     }
     if (data.water) {
@@ -228,6 +234,7 @@ export class TileManager {
       inst.castShadow = true;
       inst.receiveShadow = true;
       inst.computeBoundingSphere();
+      inst.name = 'trees';
       group.add(inst);
     }
 
@@ -238,6 +245,7 @@ export class TileManager {
       collider = this.world.createCollider(desc);
     }
 
+    this.applyPhoto(group);
     this.root.add(group);
     this.tiles.set(data.key, { key: data.key, i: data.i, j: data.j, lod: data.lod, group, terrainMat, texture, collider, data });
   }
@@ -263,6 +271,31 @@ export class TileManager {
     t.texture?.dispose();
     (t.data.ortho as ImageBitmap | null)?.close?.();
     if (t.collider) this.world.removeCollider(t.collider, false);
+  }
+
+  /** Bascule rendu photoréaliste (photomaillage) / procédural. */
+  setPhotoMode(on: boolean) {
+    this.photo = on;
+    for (const t of this.tiles.values()) this.applyPhoto(t.group);
+  }
+
+  private applyPhoto(group: THREE.Group) {
+    for (const o of group.children) if (PROCEDURAL.has(o.name)) o.visible = !this.photo;
+  }
+
+  /** Points de chaussée (x, y, z) dans un rayon donné, pour recaler le photomaillage. */
+  roadSamples(x: number, z: number, radius: number, max: number): number[][] {
+    const out: number[][] = [];
+    for (const t of this.tiles.values()) {
+      if (t.lod !== 'near') continue;
+      const s = t.data.spawns;
+      for (let k = 0; k < s.length; k += 4) {
+        if ((s[k] - x) ** 2 + (s[k + 2] - z) ** 2 < radius * radius) out.push([s[k], s[k + 1], s[k + 2]]);
+      }
+    }
+    // Sous-échantillonnage régulier.
+    const step = Math.max(1, Math.floor(out.length / max));
+    return out.filter((_, k) => k % step === 0).slice(0, max);
   }
 
   /** Point de route le plus proche (pour faire apparaître le véhicule). */

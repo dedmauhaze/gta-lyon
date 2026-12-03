@@ -8,12 +8,16 @@ import { ChaseCamera } from './game/camera.ts';
 import { EngineAudio } from './game/engineAudio.ts';
 import { Minimap } from './ui/minimap.ts';
 import { nightFactor } from './render/materials.ts';
+import { PhotoMesh } from './photomesh/photomesh.ts';
+import { createBlobShadow } from './game/blobShadow.ts';
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 
 /** Point de départ : quai de Saône, côté Presqu'île (le point de route le plus proche est utilisé). */
 const START = { x: -350, z: -120 };
 const FIXED_DT = 1 / 60;
+/** Attente maximale du photomaillage au démarrage (s) avant de laisser jouer quand même. */
+const PHOTO_WAIT = 30;
 
 async function main() {
   const canvas = $<HTMLCanvasElement>('view');
@@ -41,8 +45,30 @@ async function main() {
   if (savedQuality && savedQuality !== r.quality) r.setQuality(savedQuality);
   r.setHour(Number(new URLSearchParams(location.search).get("h")) || 15);
 
-  const tiles = new TileManager(world, RAPIER, r.renderer.getMaxAnisotropy?.() ?? 8);
+  const anisotropy = r.renderer.getMaxAnisotropy?.() ?? 8;
+  const tiles = new TileManager(world, RAPIER, anisotropy);
   r.scene.add(tiles.root);
+
+  // Photomaillage 3D Grand Lyon : activé par défaut (désactivable avec P ou ?photo=0).
+  const photo = new PhotoMesh(Math.min(anisotropy, 8));
+  photo.quality = r.quality;
+  r.scene.add(photo.group);
+  const blob = createBlobShadow();
+  r.scene.add(blob);
+  const params = new URLSearchParams(location.search);
+  const savedPhoto = (() => { try { return localStorage.getItem('photo'); } catch { return null; } })();
+  let photoOn = params.get('photo') !== '0' && (params.get('photo') === '1' || savedPhoto !== '0');
+  const setPhoto = (on: boolean) => {
+    photoOn = on;
+    photo.enabled = on;
+    tiles.setPhotoMode(on);
+    r.setPhotoMode(on);
+    blob.visible = on;
+  };
+  setPhoto(photoOn);
+  if (photoOn) {
+    photo.init().then((ok) => { if (!ok) { setPhoto(false); toast('Ville photoréaliste indisponible : rendu procédural'); } });
+  }
 
   const input = new Input();
   const car = new Car(world, RAPIER, r.scene);
@@ -56,6 +82,9 @@ async function main() {
   // ----- Chargement initial -------------------------------------------------
   let spawned = false;
   let started = false;
+  let photoWait = 0;
+  let calibrated = false;
+  let calibTimer = 0;
   const startBtn = $<HTMLButtonElement>('start');
   const loading = $('loading');
   const hud = $('hud');
@@ -113,10 +142,27 @@ async function main() {
       // On attend la tuile de départ et ses voisines immédiates.
       if (ready >= Math.min(total, 5) && tiles.isNearReady(START.x, START.z) && spawn(START)) {
         spawned = true;
+      }
+    } else if (startBtn.hidden && !started) {
+      // Ville photoréaliste : on attend que la vue de départ soit chargée au niveau de détail visé.
+      photoWait += dt;
+      const waiting = photoOn && !photo.failed && !photo.settled && photoWait < PHOTO_WAIT;
+      if (waiting) {
+        const st = photo.stats();
+        setLoading(`Chargement de la ville photoréaliste… ${st.loaded} tuiles · ${st.mb.toFixed(0)} Mo`, Math.min(0.98, 0.5 + photoWait / PHOTO_WAIT / 2));
+      } else {
         setLoading('Prêt', 1);
         startBtn.hidden = false;
         startBtn.focus();
       }
+    }
+
+    // Recalage vertical du photomaillage sur les chaussées (géoïde, écarts locaux).
+    calibTimer -= dt;
+    if (photoOn && spawned && photo.settled && calibTimer <= 0) {
+      const d = photo.calibrate(tiles.roadSamples(pos.x, pos.z, 150, 24), calibrated ? 0.5 : 1);
+      if (d !== null) calibrated = true;
+      calibTimer = calibrated ? 4 : 0.5;
     }
 
     // Commandes.
@@ -127,8 +173,18 @@ async function main() {
     if (input.hit('KeyG')) {
       const q = qualities[(qualities.indexOf(r.quality) + 1) % qualities.length];
       r.setQuality(q);
+      photo.quality = q;
       try { localStorage.setItem('quality', q); } catch { /* stockage indisponible */ }
       toast(`Qualité ${qualityLabel[q]}`);
+    }
+    if (input.hit('KeyP')) {
+      if (photo.failed) toast('Ville photoréaliste indisponible');
+      else {
+        setPhoto(!photoOn);
+        if (photoOn) void photo.init();
+        try { localStorage.setItem('photo', photoOn ? '1' : '0'); } catch { /* stockage indisponible */ }
+        toast(photoOn ? 'Ville photoréaliste' : 'Ville procédurale');
+      }
     }
     if (input.hit('KeyM')) { audio.toggleMute(); toast(audio.muted ? 'Son coupé' : 'Son activé'); }
     if (input.hit('KeyH')) { const h = $('help'); h.hidden = !h.hidden; }
@@ -158,6 +214,14 @@ async function main() {
     const q = car.quaternion;
     cam.update(dt, p, q, car.speed, car.body);
     r.updateSun(p);
+    photo.setTint(r.photoTint);
+    photo.update(r.camera, canvas.clientHeight || innerHeight);
+    if (blob.visible) {
+      const hit = world.castRay(new RAPIER.Ray({ x: p.x, y: p.y + 0.5, z: p.z }, { x: 0, y: -1, z: 0 }), 4, true, undefined, undefined, undefined, car.body);
+      blob.position.set(p.x, hit ? p.y + 0.5 - hit.timeOfImpact + 0.03 : p.y - 0.6, p.z);
+      const bf = new THREE.Vector3(0, 0, 1).applyQuaternion(q);
+      blob.rotation.y = Math.atan2(bf.x, bf.z);
+    }
     audio.update(car.rpm, input.throttle);
 
     r.render();
@@ -170,12 +234,13 @@ async function main() {
       const st = tiles.stats();
       infoEl.textContent = `${Math.round(fps)} i/s · ${r.backendName}\n` +
         `tuiles ${st.tiles} (+${st.pending + st.queued}) · ${(st.tris / 1e6).toFixed(2)} M tri\n` +
-        `qualité ${qualityLabel[r.quality]} · ${Math.floor(r.hour)} h`;
+        `qualité ${qualityLabel[r.quality]} · ${Math.floor(r.hour)} h` +
+        (photoOn ? `\nphoto ${photo.stats().shown}/${photo.stats().loaded} · ${photo.stats().mb.toFixed(0)} Mo` : '');
     }
   });
 
   // Accès debug depuis la console.
-  (window as unknown as Record<string, unknown>).__game = { r, tiles, car, world, cam };
+  (window as unknown as Record<string, unknown>).__game = { r, tiles, car, world, cam, photo };
 }
 
 main().catch((err) => {
