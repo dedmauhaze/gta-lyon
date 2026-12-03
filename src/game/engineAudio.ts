@@ -4,7 +4,8 @@ export class EngineAudio {
   private osc: OscillatorNode[] = [];
   private gain!: GainNode;
   private filter!: BiquadFilterNode;
-  muted = false;
+  /** Coupé par défaut : la touche M active le son. */
+  muted = true;
 
   /** Doit être appelé suite à une interaction utilisateur (politique d'autoplay). */
   start() {
@@ -18,7 +19,7 @@ export class EngineAudio {
     this.filter.frequency.value = 600;
     this.filter.Q.value = 2;
     this.filter.connect(this.gain).connect(ctx.destination);
-    for (const [type, mul, vol] of [['sawtooth', 1, 0.5], ['square', 0.5, 0.35], ['triangle', 2, 0.25]] as const) {
+    for (const [type, mul, vol] of [['triangle', 1, 0.6], ['sine', 0.5, 0.5], ['sawtooth', 2, 0.08]] as const) {
       const o = ctx.createOscillator();
       o.type = type;
       const g = ctx.createGain();
@@ -35,8 +36,8 @@ export class EngineAudio {
     const t = this.ctx.currentTime;
     const base = (rpm / 60) * 2; // 4 cylindres : 2 explosions par tour
     for (const o of this.osc) o.frequency.setTargetAtTime(base * (o as OscillatorNode & { mul: number }).mul, t, 0.05);
-    this.filter.frequency.setTargetAtTime(350 + rpm * 0.25 + Math.abs(throttle) * 900, t, 0.08);
-    this.gain.gain.setTargetAtTime(this.muted ? 0 : 0.05 + Math.abs(throttle) * 0.07, t, 0.1);
+    this.filter.frequency.setTargetAtTime(220 + rpm * 0.08 + Math.abs(throttle) * 250, t, 0.08);
+    this.gain.gain.setTargetAtTime(this.muted ? 0 : 0.012 + Math.abs(throttle) * 0.018, t, 0.1);
   }
 
   toggleMute() { this.muted = !this.muted; }
