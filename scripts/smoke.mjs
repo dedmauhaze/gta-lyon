@@ -20,8 +20,10 @@ page.on('pageerror', (e) => log.push(`[pageerror] ${e.message}`));
 
 const info = () => page.evaluate(() => document.getElementById('info')?.textContent + ' | ' + document.getElementById('loading-text')?.textContent);
 const shot = async (name) => {
-  await page.screenshot({ path: `shots/${name}.png` });
-  log.push(`[shot] ${name} :: ${await info()}`);
+  const jpg = await page.screenshot({ path: `shots/${name}.jpg`, type: 'jpeg', quality: 72 });
+  log.push(`[shot] ${name} :: ${(await info()).replace(/\n/g, ' / ')}`);
+  // Copie dans le journal (les artefacts ne sont pas toujours téléchargeables).
+  if (process.env.SHOTS_IN_LOG) console.log(`@@SHOT ${name} ${jpg.toString('base64')}`);
 };
 /** Attend que le photomaillage soit stable (ou délai écoulé). */
 const settle = async (max = 90) => {
@@ -67,6 +69,15 @@ try {
     await settle(90);
     await shot(name);
   }
+  // Comparaison avec le rendu procédural, puis soirée.
+  await page.keyboard.press('KeyP');
+  await page.waitForTimeout(4000);
+  await shot('06-procedural');
+  await page.keyboard.press('KeyP');
+  await page.keyboard.press('KeyT');
+  await page.keyboard.press('KeyT');
+  await settle(20);
+  await shot('07-soir');
   log.push(`[stats] ${JSON.stringify(await page.evaluate(() => ({ photo: window.__game.photo.stats(), offset: window.__game.photo.offset })))}`);
 } catch (err) {
   log.push(`[erreur] ${err?.stack ?? err}`);

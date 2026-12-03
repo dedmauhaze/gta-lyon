@@ -1,4 +1,5 @@
 import * as THREE from 'three/webgpu';
+import { vec3 } from 'three/tsl';
 
 /**
  * Ombre de contact douce sous le véhicule. Le photomaillage ne reçoit pas les ombres temps réel
@@ -18,6 +19,7 @@ export function createBlobShadow(): THREE.Mesh {
   g.fillRect(-32, -32, 64, 64);
   const tex = new THREE.CanvasTexture(c);
   const mat = new THREE.MeshBasicNodeMaterial({ map: tex, color: 0x000000, transparent: true, depthWrite: false });
+  (mat as unknown as { emissiveNode: unknown }).emissiveNode = vec3(0, 0, 0);
   mat.polygonOffset = true;
   mat.polygonOffsetFactor = -4;
   mat.polygonOffsetUnits = -4;

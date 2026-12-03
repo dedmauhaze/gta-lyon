@@ -1,4 +1,5 @@
 import * as THREE from 'three/webgpu';
+import { vec3 } from 'three/tsl';
 import { lonLatToLocal } from '../geo.ts';
 import { WORLD_BOUNDS } from '../config.ts';
 import type { Quality } from '../render/renderer.ts';
@@ -35,6 +36,7 @@ const SETTINGS: Record<Quality, { sse: number; minGE: number; budget: number; ma
 const COARSE_GE = 2.4;
 
 const tmpBox = new THREE.Box3();
+const ZERO = vec3(0, 0, 0);
 const tmpMat = new THREE.Matrix4();
 
 /**
@@ -323,6 +325,8 @@ export class PhotoMesh {
         map.needsUpdate = true;
       }
       const mat = new THREE.MeshBasicNodeMaterial({ map, color: this.tint, side: THREE.DoubleSide });
+      // Sortie émissive explicite (MRT du bloom) : sinon la variable n'est pas initialisée en WebGL.
+      (mat as unknown as { emissiveNode: unknown }).emissiveNode = ZERO;
       this.materials.add(mat);
       const mesh = new THREE.Mesh(geo, mat);
       mesh.position.set(msg.center[0], msg.center[1], msg.center[2]);
