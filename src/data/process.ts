@@ -1,0 +1,198 @@
+import { lonLatToLocal, type TileBounds } from '../geo.ts';
+import { centroid, clipPolygon, clipPolyline, signedArea } from './clip.ts';
+import { ROAD_CLASS, type BuildingData, type RoadData, type TileData } from './types.ts';
+
+/** Éléments Overpass (`out geom`). */
+interface OsmNode { type: 'node'; id: number; lat: number; lon: number; tags?: Record<string, string> }
+interface OsmWay { type: 'way'; id: number; geometry?: { lat: number; lon: number }[]; tags?: Record<string, string> }
+interface OsmRel {
+  type: 'relation'; id: number; tags?: Record<string, string>;
+  members?: { type: string; role: string; geometry?: { lat: number; lon: number }[] }[];
+}
+type OsmElement = OsmNode | OsmWay | OsmRel;
+export interface OverpassJson { elements: OsmElement[] }
+
+const ROAD_TYPES: Record<string, [number, number]> = {
+  // highway: [classe, largeur par défaut]
+  motorway: [ROAD_CLASS.motorway, 14], motorway_link: [ROAD_CLASS.motorway, 7],
+  trunk: [ROAD_CLASS.trunk, 12], trunk_link: [ROAD_CLASS.trunk, 7],
+  primary: [ROAD_CLASS.primary, 11], primary_link: [ROAD_CLASS.primary, 7],
+  secondary: [ROAD_CLASS.secondary, 9.5], secondary_link: [ROAD_CLASS.secondary, 6.5],
+  tertiary: [ROAD_CLASS.tertiary, 8], tertiary_link: [ROAD_CLASS.tertiary, 6],
+  unclassified: [ROAD_CLASS.residential, 6.5], residential: [ROAD_CLASS.residential, 6.5],
+  living_street: [ROAD_CLASS.residential, 5.5], road: [ROAD_CLASS.residential, 6],
+  service: [ROAD_CLASS.service, 4.2],
+  pedestrian: [ROAD_CLASS.pedestrian, 7],
+};
+
+/** Requête Overpass pour une emprise lon/lat. */
+export function overpassQuery(s: number, w: number, n: number, e: number): string {
+  const bb = `${s.toFixed(6)},${w.toFixed(6)},${n.toFixed(6)},${e.toFixed(6)}`;
+  return `[out:json][timeout:120];(
+way["highway"](${bb});
+way["building"](${bb});
+way["natural"="water"](${bb});
+way["waterway"="riverbank"](${bb});
+relation["natural"="water"](${bb});
+relation["waterway"="riverbank"](${bb});
+way["railway"="tram"](${bb});
+node["natural"="tree"](${bb});
+);out geom qt;`;
+}
+
+const toLocal = (g: { lat: number; lon: number }[]): number[] => {
+  const out: number[] = [];
+  for (const p of g) { const [x, z] = lonLatToLocal(p.lon, p.lat); out.push(x, z); }
+  return out;
+};
+
+const num = (v: string | undefined): number | undefined => {
+  if (!v) return undefined;
+  const f = parseFloat(v.replace(',', '.'));
+  return Number.isFinite(f) ? f : undefined;
+};
+
+/** Hash entier stable → [0, 1). */
+export function hash01(n: number): number {
+  let h = n | 0;
+  h = Math.imul(h ^ (h >>> 16), 0x45d9f3b);
+  h = Math.imul(h ^ (h >>> 16), 0x45d9f3b);
+  h ^= h >>> 16;
+  return (h >>> 0) / 4294967296;
+}
+
+function roadOf(tags: Record<string, string>): { c: number; w: number } | null {
+  const t = ROAD_TYPES[tags.highway];
+  if (!t) return null;
+  if (tags.tunnel && tags.tunnel !== 'no') return null;
+  if (tags.area === 'yes') return null;
+  let w = t[1];
+  const lanes = num(tags.lanes);
+  const width = num(tags.width);
+  if (width && width > 2 && width < 40) w = width;
+  else if (lanes) w = Math.max(w * 0.6, Math.min(lanes * 3.3 + 0.8, 24));
+  return { c: t[0], w };
+}
+
+function buildingOf(tags: Record<string, string>, id: number): Omit<BuildingData, 'pts'> | null {
+  const b = tags.building ?? tags['building:part'];
+  if (!b || b === 'no' || b === 'roof') return null;
+  const r = hash01(id);
+  let s = 0;
+  if (['church', 'cathedral', 'chapel', 'basilica', 'religious'].includes(b) || tags.amenity === 'place_of_worship') s = 2;
+  else if (['house', 'detached', 'semidetached_house', 'terrace', 'bungalow'].includes(b)) s = 1;
+  else if (['commercial', 'office', 'retail', 'hospital', 'university', 'school', 'public', 'civic', 'government', 'hotel'].includes(b)) s = 3;
+  else if (['industrial', 'warehouse', 'garage', 'garages', 'shed', 'hangar', 'service', 'parking', 'transportation'].includes(b)) s = 4;
+
+  const levels = num(tags['building:levels']);
+  const roofLevels = num(tags['roof:levels']) ?? 0;
+  let h = num(tags.height);
+  if (!h && levels) h = levels * 3.1 + roofLevels * 1.6 + (s === 3 ? 1.5 : 0.8);
+  if (!h) {
+    if (s === 1) h = 7 + r * 3;
+    else if (s === 4) h = b === 'shed' || b === 'garage' || b === 'garages' ? 3 : 9;
+    else if (s === 2) h = 22;
+    else h = 14 + r * 8; // immeubles lyonnais : R+4 à R+6
+  }
+  const m = num(tags.min_height) ?? ((num(tags['building:min_level']) ?? 0) * 3.1);
+  return { h: Math.min(h, 320), m: m > 0 ? m : undefined, s, r };
+}
+
+/** Assemble les ways membres d'une relation en anneaux fermés. */
+function stitchRings(parts: number[][]): number[][] {
+  const rings: number[][] = [];
+  const open = parts.map((p) => p.slice());
+  const eq = (a: number[], ai: number, b: number[], bi: number) => Math.abs(a[ai] - b[bi]) < 0.05 && Math.abs(a[ai + 1] - b[bi + 1]) < 0.05;
+  while (open.length) {
+    let cur = open.pop()!;
+    let guard = 0;
+    while (!eq(cur, 0, cur, cur.length - 2) && guard++ < 10000) {
+      const endI = cur.length - 2;
+      const k = open.findIndex((p) => eq(p, 0, cur, endI) || eq(p, p.length - 2, cur, endI));
+      if (k < 0) break;
+      let p = open.splice(k, 1)[0];
+      if (!eq(p, 0, cur, endI)) p = reversePts(p);
+      cur = cur.concat(p.slice(2));
+    }
+    if (eq(cur, 0, cur, cur.length - 2) && cur.length >= 8) rings.push(cur.slice(0, -2));
+  }
+  return rings;
+}
+
+function reversePts(p: number[]): number[] {
+  const out: number[] = [];
+  for (let k = p.length - 2; k >= 0; k -= 2) out.push(p[k], p[k + 1]);
+  return out;
+}
+
+const round = (a: number[]) => a.map((v) => Math.round(v * 10) / 10);
+
+/**
+ * Convertit une réponse Overpass en données de tuile.
+ * Les bâtiments sont attribués à la tuile qui contient leur centroïde ;
+ * routes, eau et tram sont découpés aux bords de la tuile.
+ */
+export function processOsm(json: OverpassJson, i: number, j: number, b: TileBounds): TileData {
+  const roads: RoadData[] = [];
+  const buildings: BuildingData[] = [];
+  const water: number[][] = [];
+  const trams: number[][] = [];
+  const trees: number[] = [];
+  const inside = (x: number, z: number) => x >= b.minX && x < b.maxX && z >= b.minZ && z < b.maxZ;
+  const seenBuildings = new Set<number>();
+
+  for (const el of json.elements) {
+    const tags = el.tags ?? {};
+    if (el.type === 'node') {
+      if (tags.natural === 'tree') {
+        const [x, z] = lonLatToLocal(el.lon, el.lat);
+        if (inside(x, z)) trees.push(Math.round(x * 10) / 10, Math.round(z * 10) / 10);
+      }
+      continue;
+    }
+    if (el.type === 'way') {
+      if (!el.geometry || el.geometry.length < 2) continue;
+      const pts = toLocal(el.geometry);
+      if (tags.highway) {
+        const r = roadOf(tags);
+        if (!r) continue;
+        for (const piece of clipPolyline(pts, b)) {
+          const road: RoadData = { pts: round(piece), w: Math.round(r.w * 10) / 10, c: r.c };
+          if (tags.bridge && tags.bridge !== 'no') {
+            road.b = 1;
+            road.e = round([pts[0], pts[1], pts[pts.length - 2], pts[pts.length - 1]]) as [number, number, number, number];
+          }
+          if (tags.oneway === 'yes') road.o = 1;
+          roads.push(road);
+        }
+      } else if (tags.building || tags['building:part']) {
+        if (seenBuildings.has(el.id)) continue;
+        const info = buildingOf(tags, el.id);
+        if (!info) continue;
+        let ring = pts.slice(0, -2); // l'anneau OSM est fermé
+        if (ring.length < 6) continue;
+        const [cx, cz] = centroid(ring);
+        if (!inside(cx, cz)) continue;
+        if (signedArea(ring) < 0) ring = reversePts(ring);
+        seenBuildings.add(el.id);
+        buildings.push({ pts: round(ring), ...info });
+      } else if (tags.railway === 'tram') {
+        for (const piece of clipPolyline(pts, b)) trams.push(round(piece));
+      } else if (tags.natural === 'water' || tags.waterway === 'riverbank') {
+        const clipped = clipPolygon(pts.slice(0, -2), b);
+        if (clipped.length) water.push(round(clipped));
+      }
+      continue;
+    }
+    if (el.type === 'relation' && (tags.natural === 'water' || tags.waterway === 'riverbank')) {
+      const outers = (el.members ?? [])
+        .filter((m) => m.type === 'way' && m.role !== 'inner' && m.geometry && m.geometry.length > 1)
+        .map((m) => toLocal(m.geometry!));
+      for (const ring of stitchRings(outers)) {
+        const clipped = clipPolygon(ring, b);
+        if (clipped.length) water.push(round(clipped));
+      }
+    }
+  }
+  return { v: 1, i, j, roads, buildings, water, trams, trees };
+}

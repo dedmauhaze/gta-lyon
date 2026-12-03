@@ -1,0 +1,162 @@
+import * as THREE from 'three/webgpu';
+import { pass, mrt, output, emissive, vec4 } from 'three/tsl';
+import { bloom } from 'three/addons/tsl/display/BloomNode.js';
+import { fxaa } from 'three/addons/tsl/display/FXAANode.js';
+import { SkyMesh } from 'three/addons/objects/SkyMesh.js';
+import { nightFactor } from './materials.ts';
+
+export type Quality = 'low' | 'medium' | 'high';
+
+const SHADOW_RANGE = 70;
+
+/** Rendu : renderer WebGPU (repli WebGL2 automatique), ciel physique, soleil, ombres, post-traitement. */
+export class Renderer {
+  readonly renderer: THREE.WebGPURenderer;
+  readonly scene = new THREE.Scene();
+  readonly camera = new THREE.PerspectiveCamera(62, 1, 0.3, 4000);
+  readonly sun = new THREE.DirectionalLight(0xffffff, 3);
+  readonly hemi = new THREE.HemisphereLight(0xbfd6ff, 0x6b5a48, 0.6);
+  readonly sky = new SkyMesh();
+  private pipeline!: THREE.RenderPipeline;
+  private pmrem!: THREE.PMREMGenerator;
+  private envScene = new THREE.Scene();
+  private envSky = new SkyMesh();
+  private envTarget: THREE.RenderTarget | null = null;
+  private lastEnvHour = -99;
+  readonly sunDir = new THREE.Vector3();
+  hour = 17.5;
+  quality: Quality = 'medium';
+  backendName = '';
+
+  constructor(private canvas: HTMLCanvasElement) {
+    this.renderer = new THREE.WebGPURenderer({ canvas, antialias: false, powerPreference: 'high-performance' });
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMappingExposure = 1.0;
+    this.renderer.shadowMap.enabled = true;
+    this.renderer.shadowMap.type = THREE.PCFShadowMap;
+  }
+
+  async init() {
+    await this.renderer.init();
+    const backend = (this.renderer as unknown as { backend: { isWebGPUBackend?: boolean } }).backend;
+    this.backendName = backend.isWebGPUBackend ? 'WebGPU' : 'WebGL 2';
+
+    this.sky.scale.setScalar(3500);
+    this.sky.turbidity.value = 3.5;
+    this.sky.rayleigh.value = 1.6;
+    this.sky.mieCoefficient.value = 0.004;
+    this.sky.mieDirectionalG.value = 0.8;
+    this.sky.cloudCoverage.value = 0.35;
+    this.sky.cloudDensity.value = 0.45;
+    this.scene.add(this.sky);
+
+    this.envSky.scale.setScalar(100);
+    this.envSky.turbidity.value = 3.5;
+    this.envSky.rayleigh.value = 1.6;
+    this.envSky.cloudCoverage.value = 0.35;
+    this.envScene.add(this.envSky);
+    this.pmrem = new THREE.PMREMGenerator(this.renderer);
+
+    this.sun.castShadow = true;
+    this.sun.shadow.bias = -0.0004;
+    this.sun.shadow.normalBias = 0.05;
+    this.scene.add(this.sun, this.sun.target, this.hemi);
+
+    this.scene.fog = new THREE.Fog(0xc8d4de, 300, 1150);
+
+    this.setQuality(this.quality);
+    this.resize();
+    addEventListener('resize', () => this.resize());
+  }
+
+  setQuality(q: Quality) {
+    this.quality = q;
+    const dpr = Math.min(devicePixelRatio, q === 'high' ? 2 : q === 'medium' ? 1.5 : 1);
+    this.renderer.setPixelRatio(dpr);
+    const size = q === 'high' ? 4096 : q === 'medium' ? 2048 : 1024;
+    this.sun.shadow.mapSize.set(size, size);
+    this.sun.shadow.map?.setSize(size, size);
+    const cam = this.sun.shadow.camera;
+    cam.left = cam.bottom = -SHADOW_RANGE;
+    cam.right = cam.top = SHADOW_RANGE;
+    cam.near = 1;
+    cam.far = 600;
+    cam.updateProjectionMatrix();
+    this.buildPipeline();
+    this.resize();
+  }
+
+  private buildPipeline() {
+    const scenePass = pass(this.scene, this.camera);
+    scenePass.setMRT(mrt({ output, emissive }));
+    const color = scenePass.getTextureNode('output');
+    const glow = scenePass.getTextureNode('emissive');
+    // Bloom sur la composante émissive (phares, vitrines) + un peu sur la scène (reflets du soleil).
+    const bloomStrength = this.quality === 'low' ? 0 : 1;
+    let out: any = color;
+    if (bloomStrength) out = color.add(bloom(glow, 0.9, 0.5, 0));
+    this.pipeline = new THREE.RenderPipeline(this.renderer);
+    // Anti-crénelage FXAA appliqué après tone mapping (sortie sRGB).
+    this.pipeline.outputColorTransform = false;
+    const graded = THREE.TSL.renderOutput(out);
+    this.pipeline.outputNode = this.quality === 'low' ? graded : fxaa(vec4(graded));
+  }
+
+  resize() {
+    const w = this.canvas.clientWidth || innerWidth, h = this.canvas.clientHeight || innerHeight;
+    this.renderer.setSize(w, h, false);
+    this.camera.aspect = w / h;
+    this.camera.updateProjectionMatrix();
+  }
+
+  /** Heure (0–24) → position du soleil, couleurs, brouillard, environnement. */
+  setHour(hour: number) {
+    this.hour = ((hour % 24) + 24) % 24;
+    const dayT = (this.hour - 6) / 12; // 0 au lever, 1 au coucher
+    const elev = Math.sin(dayT * Math.PI) * 62 * (Math.PI / 180); // négatif la nuit
+    const azim = (90 + dayT * 180) * (Math.PI / 180); // est → sud → ouest
+    this.sunDir.set(Math.sin(azim) * Math.cos(elev), Math.sin(elev), -Math.cos(azim) * Math.cos(elev)).normalize();
+    this.sky.sunPosition.value.copy(this.sunDir);
+    this.envSky.sunPosition.value.copy(this.sunDir);
+
+    const day = THREE.MathUtils.smoothstep(this.sunDir.y, -0.08, 0.12);
+    const golden = 1 - THREE.MathUtils.smoothstep(this.sunDir.y, 0.05, 0.35);
+    const sunColor = new THREE.Color(1, 0.98, 0.94).lerp(new THREE.Color(1, 0.62, 0.36), golden);
+    this.sun.color.copy(sunColor);
+    this.sun.intensity = 2.6 * day;
+    this.hemi.intensity = 0.12 + 0.38 * day;
+    this.hemi.color.set(0x8fa6cc).lerp(new THREE.Color(0xd4dcf0), day);
+    nightFactor.value = 1 - THREE.MathUtils.smoothstep(this.sunDir.y, -0.1, 0.06);
+
+    const fog = this.scene.fog as THREE.Fog;
+    const dayFog = new THREE.Color(0xc5d2dc).lerp(new THREE.Color(0xe0b79a), golden * 0.7);
+    fog.color.copy(new THREE.Color(0x0d1320).lerp(dayFog, day));
+    this.renderer.toneMappingExposure = 0.65 + 0.2 * day;
+
+    if (Math.abs(this.hour - this.lastEnvHour) > 0.25) this.updateEnvironment();
+  }
+
+  private updateEnvironment() {
+    this.lastEnvHour = this.hour;
+    const target = this.pmrem.fromScene(this.envScene, 0.02);
+    this.envTarget?.dispose();
+    this.envTarget = target;
+    this.scene.environment = target.texture;
+    this.scene.environmentIntensity = 0.05 + 0.25 * Math.max(0, Math.min(1, this.sunDir.y * 4 + 0.3));
+  }
+
+  /** Cadre la caméra d'ombre du soleil autour de la cible, calée sur la grille de texels (pas de scintillement). */
+  updateSun(focus: THREE.Vector3) {
+    const texel = (SHADOW_RANGE * 2) / this.sun.shadow.mapSize.x;
+    const sx = Math.round(focus.x / texel) * texel, sz = Math.round(focus.z / texel) * texel;
+    this.sun.target.position.set(sx, focus.y, sz);
+    const dir = this.sunDir.y > 0.02 ? this.sunDir : new THREE.Vector3(0.3, 1, 0.2).normalize();
+    this.sun.position.set(sx + dir.x * 300, focus.y + dir.y * 300, sz + dir.z * 300);
+    this.sun.target.updateMatrixWorld();
+    this.sky.position.copy(this.camera.position);
+  }
+
+  render() {
+    this.pipeline.render();
+  }
+}

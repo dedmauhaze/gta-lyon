@@ -1,0 +1,56 @@
+/** Données vectorielles d'une tuile, en coordonnées locales (mètres). */
+export interface RoadData {
+  /** Polyligne aplatie [x0, z0, x1, z1, ...]. */
+  pts: number[];
+  /** Largeur de chaussée (m). */
+  w: number;
+  /** Classe de voie (voir ROAD_CLASS). */
+  c: number;
+  /** 1 si pont. */
+  b?: 1;
+  /** 1 si sens unique. */
+  o?: 1;
+  /** Ponts : extrémités de la voie complète (avant découpe) pour caler le tablier. */
+  e?: [number, number, number, number];
+}
+
+export interface BuildingData {
+  /** Anneau extérieur aplati, sens antihoraire vu du dessus, non fermé. */
+  pts: number[];
+  /** Hauteur totale (m) au-dessus du sol. */
+  h: number;
+  /** Hauteur du bas du volume (m), pour les parties surélevées. */
+  m?: number;
+  /** Style : 0 immeuble, 1 maison, 2 édifice religieux, 3 moderne/bureaux, 4 industriel. */
+  s: number;
+  /** Graine pseudo-aléatoire stable (dérivée de l'id OSM). */
+  r: number;
+}
+
+export interface TileData {
+  v: 1;
+  i: number;
+  j: number;
+  roads: RoadData[];
+  buildings: BuildingData[];
+  /** Polygones d'eau (anneaux extérieurs). */
+  water: number[][];
+  /** Polylignes de tramway. */
+  trams: number[][];
+  /** Arbres isolés [x0, z0, ...]. */
+  trees: number[];
+}
+
+export const ROAD_CLASS = {
+  motorway: 0,
+  trunk: 1,
+  primary: 2,
+  secondary: 3,
+  tertiary: 4,
+  residential: 5,
+  service: 6,
+  pedestrian: 7,
+} as const;
+
+/** Classes sur lesquelles on peut faire apparaître un véhicule. */
+export const isDrivable = (c: number) => c <= ROAD_CLASS.service;
