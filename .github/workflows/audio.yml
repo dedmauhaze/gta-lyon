@@ -23,8 +23,15 @@ jobs:
         with:
           node-version: 22
       - run: sudo apt-get update -q && sudo apt-get install -yq ffmpeg
-      - run: node scripts/audio/discover.mjs
-      - run: '[ ! -f scripts/audio/sources.json ] || node scripts/audio/build.mjs'
+      - name: Recherche et conversion
+        id: bake
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          {
+            node scripts/audio/discover.mjs
+            [ ! -f scripts/audio/sources.json ] || node scripts/audio/build.mjs
+          } 2>&1 | tee scripts/audio/log.txt
       - name: Commit des sons
         run: |
           git config user.name "github-actions[bot]"
@@ -33,3 +40,5 @@ jobs:
           git diff --cached --quiet || git commit -m "Sons téléchargés et convertis (Actions)"
           git pull --rebase origin "${GITHUB_REF_NAME}"
           git push origin HEAD:"${GITHUB_REF_NAME}"
+      - if: steps.bake.outcome == 'failure'
+        run: exit 1

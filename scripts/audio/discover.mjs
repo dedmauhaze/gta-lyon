@@ -18,6 +18,7 @@ async function api(params) {
   for (let i = 0; i < 4; i++) {
     const res = await fetch(url, { headers: { 'User-Agent': UA } });
     if (res.ok) return res.json();
+    console.warn('HTTP', res.status, (await res.text()).slice(0, 300));
     await new Promise((r) => setTimeout(r, 2000 * (i + 1)));
   }
   throw new Error(`Commons API: ${url}`);

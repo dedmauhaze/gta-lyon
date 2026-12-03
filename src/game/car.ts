@@ -266,6 +266,15 @@ export class Car {
     return new THREE.Quaternion(r.x, r.y, r.z, r.w);
   }
 
+  /** Glisse des pneus (0..1) : vitesse latérale, plus freinage appuyé à vitesse élevée. */
+  get slip(): number {
+    const v = this.body.linvel();
+    const local = new THREE.Vector3(v.x, v.y, v.z).applyQuaternion(this.quaternion.invert());
+    const lateral = THREE.MathUtils.clamp((Math.abs(local.x) - 1.2) / 4, 0, 1);
+    const braking = this.braking && Math.abs(this.speed) > 12 ? 0.35 : 0;
+    return Math.max(lateral, braking);
+  }
+
   /** La voiture est-elle retournée ? */
   isFlipped(): boolean {
     const up = new THREE.Vector3(0, 1, 0).applyQuaternion(this.quaternion);
