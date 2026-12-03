@@ -63,7 +63,7 @@ export function computeWater(data: TileData, g: HeightGrid): WaterBody[] {
     if (!samples.length) for (let k = 0; k < ring.length; k += 2) samples.push(sampleHeight(g, ring[k], ring[k + 1]));
     samples.sort((a, b) => a - b);
     // Le MNT représente la surface de l'eau : on prend un bas quantile pour ignorer les berges.
-    return { ring, level: samples[Math.floor(samples.length * 0.3)] };
+    return { ring, level: samples[Math.floor(samples.length * 0.1)] };
   });
 }
 

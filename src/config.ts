@@ -18,8 +18,8 @@ export const TERRAIN_RES = { near: 65, far: 33 };
 export const ORTHO_RES = { near: 2048, far: 512 };
 
 export const OVERPASS_ENDPOINTS = [
-  'https://overpass-api.de/api/interpreter',
   'https://maps.mail.ru/osm/tools/overpass/api/interpreter',
+  'https://overpass-api.de/api/interpreter',
   'https://overpass.private.coffee/api/interpreter',
 ];
 

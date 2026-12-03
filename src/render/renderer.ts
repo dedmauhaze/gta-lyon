@@ -123,15 +123,15 @@ export class Renderer {
     const golden = 1 - THREE.MathUtils.smoothstep(this.sunDir.y, 0.05, 0.35);
     const sunColor = new THREE.Color(1, 0.98, 0.94).lerp(new THREE.Color(1, 0.62, 0.36), golden);
     this.sun.color.copy(sunColor);
-    this.sun.intensity = 2.6 * day;
-    this.hemi.intensity = 0.12 + 0.38 * day;
+    this.sun.intensity = 2.2 * day;
+    this.hemi.intensity = 0.1 + 0.25 * day;
     this.hemi.color.set(0x8fa6cc).lerp(new THREE.Color(0xd4dcf0), day);
     nightFactor.value = 1 - THREE.MathUtils.smoothstep(this.sunDir.y, -0.1, 0.06);
 
     const fog = this.scene.fog as THREE.Fog;
     const dayFog = new THREE.Color(0xc5d2dc).lerp(new THREE.Color(0xe0b79a), golden * 0.7);
     fog.color.copy(new THREE.Color(0x0d1320).lerp(dayFog, day));
-    this.renderer.toneMappingExposure = 0.65 + 0.2 * day;
+    this.renderer.toneMappingExposure = 0.55 + 0.05 * day;
 
     if (Math.abs(this.hour - this.lastEnvHour) > 0.25) this.updateEnvironment();
   }
@@ -142,7 +142,7 @@ export class Renderer {
     this.envTarget?.dispose();
     this.envTarget = target;
     this.scene.environment = target.texture;
-    this.scene.environmentIntensity = 0.05 + 0.25 * Math.max(0, Math.min(1, this.sunDir.y * 4 + 0.3));
+    this.scene.environmentIntensity = 0.02 + 0.06 * Math.max(0, Math.min(1, this.sunDir.y * 4 + 0.3));
   }
 
   /** Cadre la caméra d'ombre du soleil autour de la cible, calée sur la grille de texels (pas de scintillement). */

@@ -1,6 +1,14 @@
 name: Précalcul des tuiles OSM
 
 on:
+  # Les tuiles sont régénérées dès que la logique de conversion OSM change.
+  push:
+    paths:
+      - scripts/bake.ts
+      - src/data/process.ts
+      - src/data/clip.ts
+      - src/data/types.ts
+      - .github/workflows/bake.yml
   workflow_dispatch:
     inputs:
       area:
@@ -17,16 +25,18 @@ jobs:
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref }}
       - uses: actions/setup-node@v4
         with:
           node-version: 22
           cache: npm
       - run: npm ci
-      - run: npm run bake -- --area=${{ inputs.area }}
+      - run: npm run bake -- --area=${{ inputs.area || 'presquile' }} --force
       - name: Commit des tuiles
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add public/tiles
-          git diff --cached --quiet || git commit -m "Tuiles OSM précalculées (${{ inputs.area }})"
+          git diff --cached --quiet || git commit -m "Tuiles OSM précalculées (${{ inputs.area || 'presquile' }})"
           git push
