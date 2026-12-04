@@ -48,6 +48,17 @@ try {
     ['03-saint-jean', -330, -330, 9, 0.25],
     ['04-terreaux', 290, -1040, 9, 0.25],
     ['05-quai-saone', -350, -120, 14, 0.4],
+    // Tournée de la carte, caméra à hauteur de rue.
+    ['10-hotel-dieu', 465, -130, 8, 0.18],
+    ['11-part-dieu', 1910, -300, 9, 0.22],
+    ['12-croix-rousse', 0, -1860, 8, 0.18],
+    ['13-fourviere', -730, -500, 10, 0.25],
+    ['14-guillotiere', 855, 480, 8, 0.18],
+    ['15-perrache', -440, 980, 9, 0.2],
+    ['16-confluence', -1280, 1920, 9, 0.2],
+    ['17-brotteaux', 1240, -1130, 8, 0.18],
+    ['18-tete-d-or', 1630, -2020, 10, 0.25],
+    ['19-bellecour-rue', 60, 40, 7, 0.15],
   ];
   for (const [name, x, z, dist, pitch] of views) {
     await page.evaluate(([x, z, dist, pitch]) => {
