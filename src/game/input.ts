@@ -7,6 +7,8 @@ export class Input {
   private pressed = new Set<string>();
 
   constructor() {
+    // Pas de menu contextuel du navigateur pendant le jeu (clic droit).
+    window.addEventListener('contextmenu', (e) => { if (!(e.target instanceof HTMLInputElement)) e.preventDefault(); });
     window.addEventListener('keydown', (e) => {
       if (e.target instanceof HTMLInputElement) return;
       if (!this.keys.has(e.code)) this.pressed.add(e.code);

@@ -323,7 +323,7 @@ export function carveRoads(g: HeightGrid, roads: RoadData[]): HeightGrid {
       if (rr >= 0 && rr < n && cc >= 0 && cc < n) m = Math.min(m, g.h[rr * n + cc]);
     }
     // Abaissement borné : au bord d'un quai, le voisin est le lit du fleuve (pas de fosse le long des berges).
-    h[r * n + c] = Math.max(m, g.h[r * n + c] - 0.8) - 0.12;
+    h[r * n + c] = Math.max(m, g.h[r * n + c] - 0.35) - 0.12;
   }
   return { ...g, h };
 }
@@ -392,7 +392,7 @@ export function buildRoads(
         if (k > 0) {
           // (prevL, L, R, prevR) : normale vers le haut
           geo.quad(prevL, L, R, prevR);
-          if (ends && collider && vr.kind === 0) {
+          if (collider) {
             const P = geo.pos;
             const v = (i: number) => [P[i * 3], P[i * 3 + 1], P[i * 3 + 2]] as [number, number, number];
             collider.quad(v(prevR), v(R), v(L), v(prevL));
