@@ -21,6 +21,8 @@ interface PNode {
   children: PNode[];
   state: State;
   obj: THREE.Mesh[] | null;
+  /** Octets téléchargés pour ce contenu (statistique mémoire). */
+  bytes?: number;
   lastUsed: number;
 }
 
@@ -318,6 +320,7 @@ export class PhotoMesh {
       return;
     }
     this.bytes += msg.bytes;
+    if (n) n.bytes = msg.bytes;
     const meshes: THREE.Mesh[] = [];
     for (const p of msg.parts) {
       const geo = new THREE.BufferGeometry();
@@ -372,6 +375,8 @@ export class PhotoMesh {
     }
     n.obj = null;
     n.state = 'none';
+    this.bytes -= n.bytes ?? 0;
+    n.bytes = 0;
     this.loaded.delete(n);
   }
 

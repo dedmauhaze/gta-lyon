@@ -345,7 +345,7 @@ export function createTreeGeometry(): THREE.BufferGeometry {
     let x = 0, y = 0, z = 0;
     do { x = rnd() * 2 - 1; y = rnd() * 2 - 1; z = rnd() * 2 - 1; } while (x * x + y * y + z * z > 1);
     const size = 1.6 + rnd() * 0.8;
-    leafRep = size / 0.55; // 2 feuilles par répétition → ~27 cm par feuille
+    leafRep = size / 0.75; // 2 feuilles par répétition → ~35 cm par feuille (platane)
     uvOff[0] = rnd(); uvOff[1] = rnd();
     for (const rot of [0, Math.PI / 2]) {
       const q = new THREE.PlaneGeometry(size, size);
@@ -377,7 +377,9 @@ export function createTreeMaterial(): THREE.MeshStandardNodeMaterial {
   m.colorNode = vec4(mix(bark, leafCol, isLeaf), 1);
   m.roughnessNode = mix(float(0.9), float(0.7), isLeaf);
   // Feuillage : découpe par la carte d'opacité ; normales arrondies pour un houppier volumique.
-  m.maskNode = nearMask().and(isLeaf.lessThan(0.5).or(alpha.greaterThan(0.5)));
+  // Seuil abaissé avec la distance : les mipmaps diluent l'opacité des feuilles (sinon houppier en pointillés).
+  const thr = mix(float(0.5), float(0.12), smoothstep(6, 45, camDist()));
+  m.maskNode = nearMask().and(isLeaf.lessThan(0.5).or(alpha.greaterThan(thr)));
   return m;
 }
 
