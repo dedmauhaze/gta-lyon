@@ -283,13 +283,26 @@ export function createTreeGeometry(): THREE.BufferGeometry {
   const pos: number[] = [], nrm: number[] = [], uvs: number[] = [], part: number[] = [];
   let seed = 7;
   const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+  let leafRep = 4;
+  const uvOff = [0, 0];
   const push = (g: THREE.BufferGeometry, p: number) => {
     const ng = g.index ? g.toNonIndexed() : g;
     ng.computeVertexNormals();
     const P = ng.attributes.position.array, N = ng.attributes.normal.array, U = ng.attributes.uv.array;
     for (let k = 0; k < P.length / 3; k++) {
-      pos.push(P[k * 3], P[k * 3 + 1], P[k * 3 + 2]); nrm.push(N[k * 3], N[k * 3 + 1], N[k * 3 + 2]);
-      uvs.push(U[k * 2], U[k * 2 + 1]); part.push(p);
+      pos.push(P[k * 3], P[k * 3 + 1], P[k * 3 + 2]);
+      if (p === 1) {
+        // Feuillage : normale sphérique depuis le centre du houppier (éclairage volumique, pas de plans visibles).
+        const nx = P[k * 3], ny = (P[k * 3 + 1] - 5.4) * 1.4, nz = P[k * 3 + 2];
+        const l = Math.hypot(nx, ny, nz) || 1;
+        nrm.push(nx / l, ny / l, nz / l);
+        // Atlas de 4 feuilles répété : feuilles d'environ 25 cm, décalage aléatoire par grappe.
+        uvs.push(U[k * 2] * leafRep + uvOff[0], U[k * 2 + 1] * leafRep + uvOff[1]);
+      } else {
+        nrm.push(N[k * 3], N[k * 3 + 1], N[k * 3 + 2]);
+        uvs.push(U[k * 2], U[k * 2 + 1]);
+      }
+      part.push(p);
     }
   };
   // Tronc + 4 branches maîtresses.
@@ -308,10 +321,12 @@ export function createTreeGeometry(): THREE.BufferGeometry {
     push(br, 0);
   }
   // Houppier : cartes de feuillage (deux plans croisés par grappe).
-  for (let c = 0; c < 46; c++) {
+  for (let c = 0; c < 110; c++) {
     let x = 0, y = 0, z = 0;
     do { x = rnd() * 2 - 1; y = rnd() * 2 - 1; z = rnd() * 2 - 1; } while (x * x + y * y + z * z > 1);
-    const size = 1.5 + rnd() * 1.0;
+    const size = 1.6 + rnd() * 0.8;
+    leafRep = size / 0.55; // 2 feuilles par répétition → ~27 cm par feuille
+    uvOff[0] = rnd(); uvOff[1] = rnd();
     for (const rot of [0, Math.PI / 2]) {
       const q = new THREE.PlaneGeometry(size, size);
       q.rotateY(rot);
