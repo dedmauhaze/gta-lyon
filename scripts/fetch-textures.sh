@@ -22,12 +22,16 @@ for name in "${!MATS[@]}"; do
   [ -f "$OUT/${name}_color.jpg" ] && continue
   if [[ $id == q:* ]]; then
     # Premier résultat de la recherche ambientCG (matériaux CC0 uniquement).
-    id=$(curl -sSf "https://ambientcg.com/api/v2/full_json?type=Material&sort=Popular&limit=1&q=${id#q:}" | python3 -c 'import sys,json;print(json.load(sys.stdin)["foundAssets"][0]["assetId"])')
+    # Premier résultat de la recherche (tous types d'assets : les feuillages sont parfois classés à part).
+    q=${id#q:}
+    id=$(curl -sSf "https://ambientcg.com/api/v2/full_json?sort=Popular&limit=5&q=${q}" \
+      | python3 -c 'import sys,json;a=json.load(sys.stdin).get("foundAssets",[]);print(a[0]["assetId"] if a else "")' || true)
+    [ -n "$id" ] || { echo "introuvable : $q (repli neutre)"; continue; }
   fi
-  curl -sSfL -o "$TMP/$id.zip" "https://ambientcg.com/get?file=${id}_1K-JPG.zip"
-  unzip -oq "$TMP/$id.zip" -d "$TMP/$id"
+  curl -sSfL -o "$TMP/$id.zip" "https://ambientcg.com/get?file=${id}_1K-JPG.zip" && unzip -oq "$TMP/$id.zip" -d "$TMP/$id" \
+    || { echo "échec du téléchargement : $id (repli neutre)"; continue; }
   for map in Color NormalGL Roughness Opacity; do
-    src=$(ls "$TMP/$id"/*_"$map".jpg 2>/dev/null | head -1 || true)
+    src=$(ls "$TMP/$id"/*_"$map".jpg "$TMP/$id"/*/*_"$map".jpg 2>/dev/null | head -1 || true)
     [ -n "$src" ] || { [ "$map" = Opacity ] || echo "manquant : $id $map"; continue; }
     dst="$OUT/${name}_$(echo "$map" | tr 'A-Z' 'a-z' | sed 's/normalgl/normal/').jpg"
     convert "$src" -resize 1024x1024\> -strip -quality 84 "$dst"
