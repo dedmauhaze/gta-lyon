@@ -59,6 +59,10 @@ try {
     ['17-brotteaux', 1240, -1130, 8, 0.18],
     ['18-tete-d-or', 1630, -2020, 10, 0.25],
     ['19-bellecour-rue', 60, 40, 7, 0.15],
+    // Ponts (raccords tablier / quais).
+    ['20-pont-bonaparte', -404, -67, 9, 0.22],
+    ['21-pont-lafayette', 459, -656, 9, 0.22],
+    ['22-pont-guillotiere', 560, 256, 9, 0.22],
   ];
   for (const [name, x, z, dist, pitch] of views) {
     await page.evaluate(([x, z, dist, pitch]) => {
@@ -79,6 +83,21 @@ try {
     }, [x, z]);
     await settle(90);
     await shot(name);
+    // Essai de conduite : 5 s d'accélération. Bloqué (< 15 m) ou chute (> 3 m sous le départ) = défaut à corriger.
+    const p0 = await page.evaluate(() => { const t = window.__game.car.body.translation(); return [t.x, t.y, t.z]; });
+    await page.keyboard.down('KeyW');
+    let minY = p0[1];
+    for (let t = 0; t < 10; t++) {
+      await page.waitForTimeout(500);
+      const y = await page.evaluate(() => window.__game.car.body.translation().y);
+      minY = Math.min(minY, y);
+    }
+    await page.keyboard.up('KeyW');
+    const p1 = await page.evaluate(() => { const t = window.__game.car.body.translation(); return [t.x, t.y, t.z]; });
+    const moved = Math.hypot(p1[0] - p0[0], p1[2] - p0[2]);
+    const fell = p0[1] - minY;
+    log.push(`[conduite] ${name} : ${moved.toFixed(1)} m, dénivelé min ${(-fell).toFixed(2)} m${moved < 15 || fell > 3 ? '  ⚠ DÉFAUT' : ''}`);
+    if (moved < 15 || fell > 3) await shot(`${name}-defaut`);
   }
   // Comparaison avec le rendu procédural, puis soirée.
   await page.keyboard.press('KeyP');
