@@ -6,7 +6,7 @@ import type { BuiltTile, GeomArrays } from './buildTypes.ts';
 import type { WorkerRequest, WorkerResponse } from './tileWorker.ts';
 import {
   createBuildingMaterial, createRailMaterial, createRoadMaterial, createTerrainMaterial, createTreeGeometry,
-  createTreeMaterial, createWaterMaterial,
+  createTreeMaterial, createWaterMaterial, hybrid,
 } from '../render/materials.ts';
 
 type Lod = 'near' | 'far';
@@ -29,7 +29,7 @@ const [minTI, minTJ] = tileOf(minWX, minWZ);
 const [maxTI, maxTJ] = tileOf(maxWX, maxWZ);
 
 /** Maillages remplacés par le photomaillage quand il est actif. */
-const PROCEDURAL = new Set(['terrain', 'buildings', 'roads', 'rails', 'trees']);
+const PROCEDURAL = new Set(['terrain', 'roads', 'rails', 'trees']);
 
 function toGeometry(g: GeomArrays): THREE.BufferGeometry {
   const geo = new THREE.BufferGeometry();
@@ -276,6 +276,7 @@ export class TileManager {
   /** Bascule rendu photoréaliste (photomaillage) / procédural. */
   setPhotoMode(on: boolean) {
     this.photo = on;
+    hybrid.value = on ? 1 : 0;
     for (const t of this.tiles.values()) this.applyPhoto(t.group);
   }
 

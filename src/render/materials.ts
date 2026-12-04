@@ -1,11 +1,17 @@
 import * as THREE from 'three/webgpu';
 import {
   abs, attribute, cameraViewMatrix, clamp, float, floor, fract, fwidth, hash, max, min, mix, mx_noise_float,
-  normalize, normalWorld, positionWorld, smoothstep, step, time, uniform, uv, vec2, vec3, vec4, vertexColor,
+  normalize, normalWorld, positionWorld, positionLocal, normalLocal, cameraPosition, screenCoordinate, smoothstep, step, time, uniform, uv, vec2, vec3, vec4, vertexColor,
 } from 'three/tsl';
 
 /** Facteur nuit (0 = jour, 1 = nuit) partagé par les matériaux émissifs. */
 export const nightFactor = uniform(0);
+/**
+ * Mode hybride (ville photoréaliste) : les bâtiments procéduraux, aux arêtes nettes, recouvrent le photomaillage
+ * près de la caméra (ses façades y sont déformées) puis s'effacent en fondu tramé au-delà de HYBRID_RANGE.
+ */
+export const hybrid = uniform(0);
+export const HYBRID_RANGE: [number, number] = [70, 120];
 /** Humidité de la chaussée (0 sec → 1 trempé). */
 export const wetness = uniform(0);
 
@@ -77,6 +83,14 @@ export function createBuildingMaterial(): THREE.MeshStandardNodeMaterial {
   m.colorNode = vec4(mix(color, roofColor, isRoof), 1);
 
   m.roughnessNode = mix(mix(float(0.88), float(0.12), windowMask), float(0.75), isRoof);
+
+  // Hybride : murs légèrement avancés pour masquer les façades ondulées du maillage, fondu tramé avec la distance.
+  const isWall = float(1).sub(step(0.5, face));
+  m.positionNode = positionLocal.add(normalLocal.mul(isWall.mul(hybrid).mul(0.6)));
+  const camD = positionWorld.xz.distance(cameraPosition.xz);
+  const dither = hash(floor(screenCoordinate.x).add(floor(screenCoordinate.y).mul(4099)));
+  const reach = mix(float(HYBRID_RANGE[0]), float(HYBRID_RANGE[1]), dither);
+  m.maskNode = hybrid.lessThan(0.5).or(camD.lessThan(reach));
   m.metalnessNode = float(0);
 
   // Nuit : fenêtres allumées aléatoirement, vitrines éclairées.
