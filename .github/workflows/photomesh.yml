@@ -31,7 +31,9 @@ jobs:
       - run: npm ci
       - run: npm run photomesh-index
       - name: Textures CC0 (ambientCG)
-        run: scripts/fetch-textures.sh
+        run: |
+          command -v convert >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq imagemagick; }
+          scripts/fetch-textures.sh
       - name: Commit de l'index
         run: |
           git config user.name "github-actions[bot]"
