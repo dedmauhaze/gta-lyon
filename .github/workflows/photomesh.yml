@@ -6,10 +6,10 @@ on:
       - src/photomesh/**
       - src/main.ts
       - src/render/**
+      - src/world/**
       - scripts/photomesh-index.ts
       - scripts/smoke.mjs
-      - scripts/probe-lod2.ts
-      - scripts/probe-textures.ts
+      - scripts/fetch-textures.sh
       - .github/workflows/photomesh.yml
   workflow_dispatch:
 
@@ -30,17 +30,13 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run photomesh-index
-      - name: Sonde LOD2 texturé
-        continue-on-error: true
-        run: node --experimental-transform-types scripts/probe-lod2.ts
-      - name: Sonde textures CC0
-        continue-on-error: true
-        run: node --experimental-transform-types scripts/probe-textures.ts
+      - name: Textures CC0 (ambientCG)
+        run: scripts/fetch-textures.sh
       - name: Commit de l'index
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add public/photomesh
+          git add public/photomesh public/textures
           git diff --cached --quiet || git commit -m "Index du photomaillage Grand Lyon"
           git pull --rebase origin "${GITHUB_REF_NAME}"
           git push origin HEAD:"${GITHUB_REF_NAME}"

@@ -29,7 +29,8 @@ const [minTI, minTJ] = tileOf(minWX, minWZ);
 const [maxTI, maxTJ] = tileOf(maxWX, maxWZ);
 
 /** Maillages remplacés par le photomaillage quand il est actif. */
-const PROCEDURAL = new Set(['terrain', 'roads', 'rails', 'trees']);
+/** (Vide : en mode hybride, chaque matériau masque lui-même sa partie lointaine.) */
+const PROCEDURAL = new Set<string>();
 
 function toGeometry(g: GeomArrays): THREE.BufferGeometry {
   const geo = new THREE.BufferGeometry();

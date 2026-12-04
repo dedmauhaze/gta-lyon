@@ -10,6 +10,7 @@ import { Minimap } from './ui/minimap.ts';
 import { nightFactor } from './render/materials.ts';
 import { PhotoMesh } from './photomesh/photomesh.ts';
 import { createBlobShadow } from './game/blobShadow.ts';
+import { loadTextures } from './render/textures.ts';
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 
@@ -46,6 +47,8 @@ async function main() {
   r.setHour(Number(new URLSearchParams(location.search).get("h")) || 15);
 
   const anisotropy = r.renderer.getMaxAnisotropy?.() ?? 8;
+  setLoading('Chargement des matériaux…', 0.12);
+  await loadTextures(Math.min(anisotropy, 8));
   const tiles = new TileManager(world, RAPIER, anisotropy);
   r.scene.add(tiles.root);
 
