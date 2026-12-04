@@ -35,13 +35,13 @@ const shot = async (name) => {
 const settle = async (max = 90) => {
   for (let t = 0; t < max; t += 3) {
     await page.waitForTimeout(3000);
-    if (await page.evaluate(() => window.__game?.photo?.settled)) return true;
+    if (await page.evaluate(() => !window.__game?.r?.photo || window.__game?.photo?.settled)) return true;
   }
   return false;
 };
 
 try {
-  await page.goto(`${url}?h=14`);
+  await page.goto(`${url}?h=17`);
   await page.waitForSelector('#start:not([hidden])', { timeout: 300_000 });
   await shot('00-loading-done');
   await page.click('#start');
@@ -113,7 +113,7 @@ try {
   // Comparaison avec le rendu procédural, puis soirée.
   await page.keyboard.press('KeyP');
   await page.waitForTimeout(4000);
-  await shot('06-procedural');
+  await shot('06-photomaillage');
   await page.keyboard.press('KeyP');
   await page.keyboard.press('KeyT');
   await page.keyboard.press('KeyT');

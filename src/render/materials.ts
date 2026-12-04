@@ -66,6 +66,20 @@ export function createBuildingMaterial(): THREE.MeshStandardNodeMaterial {
   const shop = band(f.x, 0.07, 0.93, aa).mul(band(f.y, 0.04, 0.78, aa)).mul(float(1).sub(s4)).mul(float(1).sub(s2));
   const windowMask = mix(winUpper, shop, ground).mul(detail);
 
+  // Fenêtres en retrait (parallaxe) : la vitre est 25 cm derrière la façade, l'embrasure apparaît selon l'angle de vue.
+  const Vp = normalize(cameraPosition.sub(positionWorld));
+  const Tp = normalize(cross(vec3(0, 1, 0), normalWorld).add(vec3(1e-4, 0, 0)));
+  const vn = max(dot(Vp, normalWorld), 0.15);
+  const DEPTH = 0.25;
+  const fs = vec2(
+    f.x.sub(dot(Vp, Tp).mul(DEPTH).div(vn).div(bay)),
+    f.y.sub(Vp.y.mul(DEPTH).div(vn).div(floorH)),
+  );
+  const glassUpper = band(fs.x, float(0.5).sub(hw), float(0.5).add(hw), aa).mul(band(fs.y, winBottom, winTop, aa));
+  const glassShop = band(fs.x, 0.07, 0.93, aa).mul(band(fs.y, 0.04, 0.78, aa)).mul(float(1).sub(s4)).mul(float(1).sub(s2));
+  const glassMask = mix(glassUpper, glassShop, ground).mul(windowMask);
+  const reveal = windowMask.sub(glassMask).clamp(0, 1);
+
   // Volets : fréquents sur les immeubles anciens et les maisons.
   const winSeed = hash(id.x.mul(17.0).add(id.y.mul(131.0)).add(seed.mul(9973.0)));
   const hasShutters = step(0.35, fract(seed.mul(7.31))).mul(s0.add(s1)).mul(float(1).sub(ground));
@@ -107,8 +121,9 @@ export function createBuildingMaterial(): THREE.MeshStandardNodeMaterial {
     .mul(float(1).sub(ground)).mul(float(1).sub(s3)).mul(detail);
   const winV = f.y.sub(winBottom).div(winTop.sub(winBottom));
   const lintelShadow = smoothstep(0.75, 1.0, winV).mul(0.55);
-  const mullion = band(f.x, -0.012, 0.012, aa).add(band(f.x.sub(0.5), -0.012, 0.012, aa)).min(1)
-    .add(band(winV, 0.6, 0.63, aa)).min(1).mul(float(1).sub(ground)).mul(float(1).sub(s3));
+  const winVs = fs.y.sub(winBottom).div(winTop.sub(winBottom));
+  const mullion = band(fs.x, -0.012, 0.012, aa).add(band(fs.x.sub(0.5), -0.012, 0.012, aa)).min(1)
+    .add(band(winVs, 0.6, 0.63, aa)).min(1).mul(float(1).sub(ground)).mul(float(1).sub(s3));
   const V = normalize(cameraPosition.sub(positionWorld));
   const fres = pow(float(1).sub(abs(dot(normalWorld, V))), 3);
   const skyRefl = mix(vec3(0.32, 0.40, 0.50), vec3(0.62, 0.72, 0.85), V.y.mul(-1).add(0.5).clamp(0, 1));
@@ -117,9 +132,21 @@ export function createBuildingMaterial(): THREE.MeshStandardNodeMaterial {
   const frameCol = mix(vec3(0.86, 0.84, 0.80), vec3(0.32, 0.30, 0.28), step(0.7, fract(seed.mul(11.3))));
 
   let color: any = mix(wall, frameCol, frame.mul(0.9));
-  color = mix(color, glassCol, windowMask);
-  color = mix(color, frameCol.mul(0.9), mullion.mul(windowMask));
+  // Embrasure : même matériau que le mur, dans l'ombre du retrait.
+  color = mix(color, wall.mul(0.55), reveal);
+  color = mix(color, glassCol, glassMask);
+  color = mix(color, frameCol.mul(0.9), mullion.mul(glassMask));
   color = mix(color, shutterColor.mul(texVar.mul(0.3).add(0.7)), shutterMask);
+
+  // Garde-corps en fer forgé (immeubles anciens) : balcon filant au 2e et au 5e, appuis de fenêtre ailleurs.
+  const oldStyle = s0.add(s1).min(1).mul(float(1).sub(ground)).mul(detail);
+  const balconyFloor = step(abs(id.y.sub(2)), 0.1).add(step(abs(id.y.sub(5)), 0.1)).min(1).mul(step(0.4, fract(seed.mul(3.3))));
+  const railTop = winBottom.add(0.3);
+  const railX = mix(band(f.x, float(0.5).sub(hw).sub(0.03), float(0.5).add(hw).add(0.03), aa), float(1), balconyFloor);
+  const railZone = band(f.y, winBottom.sub(0.02), railTop, aa).mul(railX).mul(oldStyle).mul(step(0.25, fract(seed.mul(13.7))));
+  const bars = smoothstep(0.55, 0.75, fract(uv().x.div(0.12))).add(band(f.y, railTop.sub(0.035), railTop, aa))
+    .add(band(f.y, winBottom.sub(0.02), winBottom.add(0.02), aa)).min(1);
+  color = mix(color, vec3(0.05, 0.05, 0.055), railZone.mul(bars));
 
   // Toits : bruit + lignes de tuiles / zinc sur les pans.
   const roofNoise = mx_noise_float(positionWorld.mul(0.35)).mul(0.08).add(1);

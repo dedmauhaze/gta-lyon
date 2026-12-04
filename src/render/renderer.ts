@@ -1,5 +1,6 @@
 import * as THREE from 'three/webgpu';
-import { pass, mrt, output, emissive, vec2, vec4, convertToTexture, screenUV, screenSize } from 'three/tsl';
+import { pass, mrt, output, emissive, normalView, vec2, vec4, mix, float, convertToTexture, screenUV, screenSize } from 'three/tsl';
+import { ao } from 'three/addons/tsl/display/GTAONode.js';
 import { bloom } from 'three/addons/tsl/display/BloomNode.js';
 import { fxaa } from 'three/addons/tsl/display/FXAANode.js';
 import { SkyMesh } from 'three/addons/objects/SkyMesh.js';
@@ -47,7 +48,7 @@ export class Renderer {
 
   constructor(private canvas: HTMLCanvasElement) {
     this.renderer = new THREE.WebGPURenderer({ canvas, antialias: false, powerPreference: 'high-performance' });
-    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMapping = THREE.AgXToneMapping;
     this.renderer.toneMappingExposure = 1.0;
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFShadowMap;
@@ -106,16 +107,26 @@ export class Renderer {
   setPhotoMode(on: boolean) {
     this.photo = on;
     // Tone mapping neutre : les couleurs des photos restent quasi identiques (ACES les assombrit et les désature).
-    this.renderer.toneMapping = on ? THREE.NeutralToneMapping : THREE.ACESFilmicToneMapping;
+    this.renderer.toneMapping = on ? THREE.NeutralToneMapping : THREE.AgXToneMapping;
     this.buildPipeline();
     this.setHour(this.hour);
   }
 
   private buildPipeline() {
     const scenePass = pass(this.scene, this.camera);
-    scenePass.setMRT(mrt({ output, emissive }));
-    const color = scenePass.getTextureNode('output');
+    const withAO = this.quality !== 'low';
+    scenePass.setMRT(withAO ? mrt({ output, emissive, normal: normalView }) : mrt({ output, emissive }));
+    let color: any = scenePass.getTextureNode('output');
     const glow = scenePass.getTextureNode('emissive');
+    if (withAO) {
+      // Occlusion ambiante (GTAO, demi-résolution) : pieds de façades, coins de rues, dessous des arbres et voitures.
+      const aoPass = ao(scenePass.getTextureNode('depth'), scenePass.getTextureNode('normal'), this.camera);
+      aoPass.resolutionScale = 0.5;
+      aoPass.radius.value = 2.5;
+      aoPass.scale.value = 1.1;
+      const occ = aoPass.getTextureNode().sample(screenUV).r;
+      color = vec4(color.rgb.mul(mix(float(1), occ, 0.85)), color.a);
+    }
     // Bloom sur la composante émissive (phares, vitrines) + un peu sur la scène (reflets du soleil).
     const bloomStrength = this.quality === 'low' ? 0 : 1;
     let out: any = color;
@@ -150,18 +161,20 @@ export class Renderer {
     const golden = 1 - THREE.MathUtils.smoothstep(this.sunDir.y, 0.05, 0.35);
     const sunColor = new THREE.Color(1, 0.98, 0.94).lerp(new THREE.Color(1, 0.62, 0.36), golden);
     this.sun.color.copy(sunColor);
-    this.sun.intensity = 2.2 * day;
-    this.hemi.intensity = 0.2 + 0.4 * day;
+    // Soleil franc et ombres marquées, ciel plus discret : contraste lumière/ombre « carte postale ».
+    this.sun.intensity = 3.4 * day;
+    this.hemi.intensity = 0.12 + 0.28 * day;
     this.hemi.color.set(0x8fa6cc).lerp(new THREE.Color(0xd4dcf0), day);
     nightFactor.value = 1 - THREE.MathUtils.smoothstep(this.sunDir.y, -0.1, 0.06);
 
     const fog = this.scene.fog as THREE.Fog;
-    fog.near = this.photo ? 600 : 300;
-    fog.far = this.photo ? 3200 : 1150;
+    // Brume atmosphérique : les lointains se fondent dans le ciel (perspective aérienne).
+    fog.near = this.photo ? 600 : 180;
+    fog.far = this.photo ? 3200 : 1250;
     const dayFog = new THREE.Color(0xc5d2dc).lerp(new THREE.Color(0xe0b79a), golden * 0.7);
     fog.color.copy(new THREE.Color(0x0d1320).lerp(dayFog, day));
     // Même exposition dans les deux modes : les bâtiments éclairés (hybride) restent cohérents ; le photomaillage est compensé par sa teinte.
-    this.renderer.toneMappingExposure = 0.5 + 0.12 * day;
+    this.renderer.toneMappingExposure = 0.55 + 0.3 * day;
     // Photos prises en plein jour d'été : on les ramène à leur luminosité d'origine le jour,
     // on les réchauffe au couchant et on les assombrit (teinte bleutée) la nuit.
     const photoDay = new THREE.Color(1, 1, 1).lerp(new THREE.Color(1, 0.78, 0.6), golden * 0.55).multiplyScalar(1 - 0.25 * golden);
@@ -176,7 +189,7 @@ export class Renderer {
     this.envTarget?.dispose();
     this.envTarget = target;
     this.scene.environment = target.texture;
-    this.scene.environmentIntensity = 0.03 + 0.12 * Math.max(0, Math.min(1, this.sunDir.y * 4 + 0.3));
+    this.scene.environmentIntensity = 0.05 + 0.3 * Math.max(0, Math.min(1, this.sunDir.y * 4 + 0.3));
   }
 
   /** Cadre la caméra d'ombre du soleil autour de la cible, calée sur la grille de texels (pas de scintillement). */

@@ -44,7 +44,7 @@ async function main() {
   }
   const savedQuality = (() => { try { return localStorage.getItem('quality') as Quality | null; } catch { return null; } })();
   if (savedQuality && savedQuality !== r.quality) r.setQuality(savedQuality);
-  r.setHour(Number(new URLSearchParams(location.search).get("h")) || 15);
+  r.setHour(Number(new URLSearchParams(location.search).get("h")) || 17);
 
   const anisotropy = r.renderer.getMaxAnisotropy?.() ?? 8;
   setLoading('Chargement des matériaux…', 0.12);
@@ -59,8 +59,9 @@ async function main() {
   const blob = createBlobShadow();
   r.scene.add(blob);
   const params = new URLSearchParams(location.search);
-  const savedPhoto = (() => { try { return localStorage.getItem('photo'); } catch { return null; } })();
-  let photoOn = params.get('photo') !== '0' && (params.get('photo') === '1' || savedPhoto !== '0');
+  // Ville reconstruite par défaut (style homogène) ; le photomaillage reste disponible avec P.
+  const savedPhoto = (() => { try { return localStorage.getItem('photo-v2'); } catch { return null; } })();
+  let photoOn = params.get('photo') === '1' || (params.get('photo') !== '0' && savedPhoto === '1');
   const setPhoto = (on: boolean) => {
     photoOn = on;
     photo.enabled = on;
@@ -187,7 +188,7 @@ async function main() {
       else {
         setPhoto(!photoOn);
         if (photoOn) void photo.init();
-        try { localStorage.setItem('photo', photoOn ? '1' : '0'); } catch { /* stockage indisponible */ }
+        try { localStorage.setItem('photo-v2', photoOn ? '1' : '0'); } catch { /* stockage indisponible */ }
         toast(photoOn ? 'Ville photoréaliste' : 'Ville procédurale');
       }
     }
