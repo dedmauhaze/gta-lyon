@@ -1,7 +1,7 @@
 import * as THREE from 'three/webgpu';
 import {
   abs, attribute, cameraViewMatrix, clamp, float, floor, fract, fwidth, hash, max, min, mix, mx_noise_float,
-  normalize, normalWorld, positionWorld, positionLocal, normalLocal, cameraPosition, screenCoordinate, smoothstep, step, time, uniform, uv, vec2, vec3, vec4, vertexColor,
+  normalize, normalWorld, positionWorld, cameraPosition, screenCoordinate, smoothstep, step, time, uniform, uv, vec2, vec3, vec4, vertexColor,
   texture, cross, dot, pow, luminance,
 } from 'three/tsl';
 import { tex } from './textures.ts';
@@ -138,10 +138,6 @@ export function createBuildingMaterial(): THREE.MeshStandardNodeMaterial {
   const bumped = normalize(T.mul(nT.x).add(vec3(0, 1, 0).mul(nT.y)).add(N.mul(nT.z)));
   const nWorld = normalize(mix(N, bumped, isWallN.mul(0.9)));
   m.normalNode = normalize(cameraViewMatrix.mul(vec4(nWorld, 0)).xyz);
-
-  // Hybride : murs légèrement avancés pour masquer les façades ondulées du maillage, fondu tramé avec la distance.
-  const isWall = float(1).sub(step(0.5, face));
-  m.positionNode = positionLocal.add(normalLocal.mul(isWall.mul(hybrid).mul(0.6)));
   m.maskNode = nearMask();
   m.metalnessNode = float(0);
 
@@ -178,7 +174,9 @@ export function createRoadMaterial(): THREE.MeshStandardNodeMaterial {
   // Textures CC0 (repère monde, pas d'étirement le long des rubans).
   const uvA = p.div(2.5), uvP = p.div(2.0), uvC = p.div(1.4);
   const tA = texture(tex('asphalt', 'color'), uvA).rgb;
-  const tP = texture(tex('paving', 'color'), uvP).rgb;
+  const tPraw = texture(tex('paving', 'color'), uvP).rgb;
+  // Dalles lyonnaises : gris clair, peu saturé (la texture source est beige).
+  const tP = mix(tPraw, vec3(luminance(tPraw)), 0.7).mul(vec3(0.97, 0.97, 0.95));
   const tC = texture(tex('cobble', 'color'), uvC).rgb;
   const asphalt = tA.mul(0.75).mul(n1.mul(0.3).add(0.85)).mul(n2.mul(0.1).add(0.95));
 
@@ -230,12 +228,24 @@ export function createTerrainMaterial(map: THREE.Texture | null): THREE.MeshStan
   m.metalness = 0;
   m.maskNode = nearMask();
   if (map) {
-    // Léger contraste + grain de détail au sol proche.
-    const grain = mx_noise_float(vec3(positionWorld.xz.mul(1.5), 0)).mul(0.06).add(1);
+    const p = positionWorld.xz;
+    // L'orthophoto (≈ 25 cm/px) est floue de près et contient voitures, ombres et toits : elle ne sert qu'à
+    // classer le sol (végétation ou minéral) et à le teinter. Le détail vient de vraies textures CC0.
+    const ortho = (texture(map) as any).level(float(3)).rgb.pow(1.12);
+    const orthoSharp = texture(map).rgb.pow(1.12).mul(1.05);
+    const green = smoothstep(0.015, 0.06, ortho.g.sub(ortho.r.add(ortho.b).mul(0.5)));
+    const grassT = texture(tex('grass', 'color'), p.div(3.0)).rgb;
+    const paveT = texture(tex('paving', 'color'), p.div(2.0)).rgb;
+    const stoneT = texture(tex('stone', 'color'), positionWorld.xy.add(positionWorld.zy).div(2.5)).rgb;
+    const grass = grassT.mul(ortho.div(max(luminance(ortho), 0.04)).mul(0.35).add(0.75)).mul(0.85);
+    const mineral = vec3(luminance(paveT)).mul(vec3(0.98, 0.96, 0.92)).mul(luminance(ortho).mul(1.2).add(0.55).min(1.25));
     // Pentes raides (berges, talus) : maçonnerie plutôt qu'une orthophoto étirée.
     const steep = float(1).sub(smoothstep(0.55, 0.85, normalWorld.y));
-    const stone = vec3(0.42, 0.40, 0.37).mul(mx_noise_float(positionWorld.mul(0.8)).mul(0.12).add(1));
-    m.colorNode = vec4(mix(THREE.TSL.texture(map).rgb.pow(1.12).mul(1.05).mul(grain), stone, steep), 1);
+    const ground = mix(mix(mineral, grass, green), stoneT.mul(0.85), steep);
+    // De près : sol texturé ; au loin (vue drone) : orthophoto, plus lisible.
+    const far = smoothstep(60, 180, camDist());
+    m.colorNode = vec4(mix(ground, orthoSharp, far), 1);
+    m.roughnessNode = mix(float(0.95), float(0.85), green);
   }
   return m;
 }

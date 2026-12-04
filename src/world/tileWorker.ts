@@ -4,7 +4,7 @@ import { loadTileData } from '../data/source.ts';
 import { fetchHeights, fetchPointHeight, orthoUrl } from '../data/terrain.ts';
 import { ROAD_CLASS } from '../data/types.ts';
 import {
-  buildBuildings, buildRails, buildRoads, buildTerrain, buildTrees, buildWater, carveWater, ColliderAcc, computeWater,
+  buildBuildings, buildRails, carveRoads, buildRoads, buildTerrain, buildTrees, buildWater, carveWater, ColliderAcc, computeWater,
   type BridgeEnds,
 } from './build.ts';
 import type { BuiltTile, GeomArrays } from './buildTypes.ts';
@@ -43,8 +43,8 @@ async function build(i: number, j: number, lod: 'near' | 'far'): Promise<BuiltTi
 
   const water = computeWater(data, grid);
   carveWater(grid, water);
-  const terrain = buildTerrain(grid);
   const near = lod === 'near';
+  const terrain = buildTerrain(near ? carveRoads(grid, data.roads) : grid);
   const collider = near ? new ColliderAcc() : null;
   collider?.addGrid(terrain);
 

@@ -287,6 +287,47 @@ const SIDEWALK = 2.4;
 const ASPHALT_Y = 0.16;
 const SIDEWALK_Y = 0.09;
 
+/**
+ * Abaisse le relief sous les chaussées et trottoirs (copie de la grille, réservée au maillage du sol) :
+ * chaque sommet du couloir prend le minimum de son voisinage moins 12 cm. Le relief interpolé reste
+ * ainsi toujours sous le ruban de route, qui échantillonne la grille d'origine (plus de plaques de sol
+ * qui percent la chaussée sur les talus et les quais).
+ */
+export function carveRoads(g: HeightGrid, roads: RoadData[]): HeightGrid {
+  const n = g.n;
+  const mask = new Uint8Array(n * n);
+  for (const road of roads) {
+    if (road.b) continue;
+    const reach = road.w / 2 + SIDEWALK + g.step;
+    const p = road.pts;
+    for (let k = 2; k < p.length; k += 2) {
+      const ax = p[k - 2], az = p[k - 1], bx = p[k], bz = p[k + 1];
+      const c0 = Math.max(0, Math.floor((Math.min(ax, bx) - reach - g.minX) / g.step));
+      const c1 = Math.min(n - 1, Math.ceil((Math.max(ax, bx) + reach - g.minX) / g.step));
+      const r0 = Math.max(0, Math.floor((Math.min(az, bz) - reach - g.minZ) / g.step));
+      const r1 = Math.min(n - 1, Math.ceil((Math.max(az, bz) + reach - g.minZ) / g.step));
+      const dx = bx - ax, dz = bz - az, l2 = dx * dx + dz * dz || 1;
+      for (let r = r0; r <= r1; r++) for (let c = c0; c <= c1; c++) {
+        const x = g.minX + c * g.step, z = g.minZ + r * g.step;
+        const t = Math.min(1, Math.max(0, ((x - ax) * dx + (z - az) * dz) / l2));
+        if (Math.hypot(x - ax - dx * t, z - az - dz * t) <= reach) mask[r * n + c] = 1;
+      }
+    }
+  }
+  const h = g.h.slice();
+  for (let r = 0; r < n; r++) for (let c = 0; c < n; c++) {
+    if (!mask[r * n + c]) continue;
+    let m = g.h[r * n + c];
+    for (let dr = -1; dr <= 1; dr++) for (let dc = -1; dc <= 1; dc++) {
+      const rr = r + dr, cc = c + dc;
+      if (rr >= 0 && rr < n && cc >= 0 && cc < n) m = Math.min(m, g.h[rr * n + cc]);
+    }
+    // Abaissement borné : au bord d'un quai, le voisin est le lit du fleuve (pas de fosse le long des berges).
+    h[r * n + c] = Math.max(m, g.h[r * n + c] - 0.8) - 0.12;
+  }
+  return { ...g, h };
+}
+
 export function buildRoads(
   roads: RoadData[], g: HeightGrid, bridgeEnds: BridgeEnds, collider: ColliderAcc | null,
 ): { geom: GeomArrays | null; spawns: number[] } {
