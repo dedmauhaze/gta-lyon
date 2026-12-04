@@ -335,6 +335,26 @@ export function buildRoads(
   const spawns: number[] = [];
   const white = [1, 1, 1];
 
+  // Extrémités de ponts : les rues qui s'y raccordent rejoignent progressivement la hauteur du tablier
+  // (sinon marche ou trou entre le pont et le quai, le relief étant grossier au bord du fleuve).
+  const anchors: number[] = [];
+  roads.forEach((r, ri) => {
+    const he = bridgeEnds[ri];
+    if (r.b && r.e && he) anchors.push(r.e[0], r.e[1], he[0], r.e[2], r.e[3], he[1]);
+  });
+  const BLEND = 18;
+  const terrainAt = (x: number, z: number) => {
+    const h = sampleHeight(g, x, z);
+    let best = BLEND, ah = h;
+    for (let a = 0; a < anchors.length; a += 3) {
+      const d = Math.hypot(x - anchors[a], z - anchors[a + 1]);
+      if (d < best) { best = d; ah = anchors[a + 2]; }
+    }
+    if (best >= BLEND) return h;
+    const t = best / BLEND, w = 1 - t * t * (3 - 2 * t);
+    return h + (ah - h) * w;
+  };
+
   roads.forEach((road, ri) => {
     const pts = densify(road.pts, 5);
     const n = pts.length / 2;
@@ -348,7 +368,7 @@ export function buildRoads(
       // léger bombé au milieu du pont
       return ends[0] + (ends[1] - ends[0]) * t + Math.sin(t * Math.PI) * 0.8;
     };
-    const ground = (x: number, z: number) => deckY(x, z) ?? sampleHeight(g, x, z);
+    const ground = (x: number, z: number) => deckY(x, z) ?? terrainAt(x, z);
     const classLift = (8 - road.c) * 0.004;
 
     const variants: { w: number; y: number; kind: number }[] = [];
@@ -385,8 +405,8 @@ export function buildRoads(
         const x = pts[k * 2], z = pts[k * 2 + 1];
         const lx = x + nrm[k * 2] * half, lz = z + nrm[k * 2 + 1] * half;
         const rx = x - nrm[k * 2] * half, rz = z - nrm[k * 2 + 1] * half;
-        const ly = (ends ? ground(x, z) : sampleHeight(g, lx, lz)) + vr.y;
-        const ry = (ends ? ground(x, z) : sampleHeight(g, rx, rz)) + vr.y;
+        const ly = (ends ? ground(x, z) : terrainAt(lx, lz)) + vr.y;
+        const ry = (ends ? ground(x, z) : terrainAt(rx, rz)) + vr.y;
         const L = geo.vert(lx, ly, lz, 0, 1, 0, 0, dist[k], white, info);
         const R = geo.vert(rx, ry, rz, 0, 1, 0, 1, dist[k], white, info);
         if (k > 0) {
@@ -433,7 +453,7 @@ export function buildRoads(
       for (let k = 1; k < n - 1; k += 8) {
         const x = pts[k * 2], z = pts[k * 2 + 1];
         const heading = Math.atan2(pts[(k + 1) * 2] - pts[(k - 1) * 2], pts[(k + 1) * 2 + 1] - pts[(k - 1) * 2 + 1]);
-        spawns.push(x, sampleHeight(g, x, z) + ASPHALT_Y, z, heading);
+        spawns.push(x, terrainAt(x, z) + ASPHALT_Y, z, heading);
       }
     }
   });

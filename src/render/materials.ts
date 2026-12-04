@@ -173,7 +173,9 @@ export function createRoadMaterial(): THREE.MeshStandardNodeMaterial {
   const n1 = mx_noise_float(vec3(p.mul(0.25), 0)).mul(0.5).add(0.5);
   const n2 = mx_noise_float(vec3(p.mul(3.0), 1)).mul(0.5).add(0.5);
   // Textures CC0 (repère monde, pas d'étirement le long des rubans).
-  const uvA = p.div(2.5), uvP = p.div(2.0), uvC = p.div(1.4);
+  // Parapets et murs de quai (faces verticales) : projection sur le plan vertical, pas d'étirement en bandes.
+  const vertUV = vec2(positionWorld.x.add(positionWorld.z), positionWorld.y);
+  const uvA = p.div(2.5), uvP = p.div(2.0), uvC = mix(vertUV, p, step(0.5, abs(normalWorld.y))).div(1.4);
   const tA = texture(tex('asphalt', 'color'), uvA).rgb;
   const tPraw = texture(tex('paving', 'color'), uvP).rgb;
   // Dalles lyonnaises : gris clair, peu saturé (la texture source est beige).
@@ -213,7 +215,8 @@ export function createRoadMaterial(): THREE.MeshStandardNodeMaterial {
     .add(texture(tex('paving', 'normal'), uvP).rgb.mul(isSidewalk.add(isPaving)))
     .add(texture(tex('cobble', 'normal'), uvC).rgb.mul(isStone)).mul(2).sub(1);
   const flat = paint.add(wet.mul(0.6)).min(1);
-  const nWorld = normalize(mix(vec3(nT.x, nT.z, nT.y.negate()), vec3(0, 1, 0), flat));
+  const nGround = normalize(mix(vec3(nT.x, nT.z, nT.y.negate()), vec3(0, 1, 0), flat));
+  const nWorld = mix(normalWorld, nGround, step(0.5, normalWorld.y));
   m.normalNode = normalize(cameraViewMatrix.mul(vec4(nWorld, 0)).xyz);
   m.metalnessNode = float(0);
   m.maskNode = nearMask();
