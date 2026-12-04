@@ -1,7 +1,7 @@
 import * as THREE from 'three/webgpu';
 import {
   abs, attribute, cameraViewMatrix, clamp, float, floor, fract, fwidth, hash, max, min, mix, mx_noise_float,
-  normalize, normalWorld, positionWorld, cameraPosition, screenCoordinate, smoothstep, step, time, uniform, uv, vec2, vec3, vec4, vertexColor,
+  normalize, normalWorld, positionWorld, positionLocal, cameraPosition, screenCoordinate, smoothstep, step, time, uniform, uv, vec2, vec3, vec4, vertexColor,
   texture, cross, dot, pow, luminance,
 } from 'three/tsl';
 import { tex } from './textures.ts';
@@ -13,10 +13,11 @@ export const nightFactor = uniform(0);
  * près de la caméra (ses façades y sont déformées) puis s'effacent en fondu tramé au-delà de HYBRID_RANGE.
  */
 export const hybrid = uniform(0);
-export const HYBRID_RANGE: [number, number] = [70, 120];
+export const HYBRID_RANGE: [number, number] = [105, 120];
 /** Seuil tramé (par pixel) entre zone proche reconstruite et photomaillage lointain. */
 function hybridReach() {
-  const dither = hash(floor(screenCoordinate.x).add(floor(screenCoordinate.y).mul(4099)));
+  // Bruit à gradient entrelacé (Jimenez) : trame régulière, bien moins granuleuse qu'un bruit blanc.
+  const dither = fract(fract(floor(screenCoordinate.x).mul(0.06711056).add(floor(screenCoordinate.y).mul(0.00583715))).mul(52.9829189));
   return mix(float(HYBRID_RANGE[0]), float(HYBRID_RANGE[1]), dither);
 }
 const camDist = () => positionWorld.xz.distance(cameraPosition.xz);
@@ -270,6 +271,12 @@ export function createWaterMaterial(): THREE.MeshPhysicalNodeMaterial {
   m.metalness = 0;
   m.specularIntensity = 1;
   m.ior = 1.333;
+  // Mode photoréaliste : l'eau passe au-dessus de la surface photographiée du fleuve (reflets figés, bateaux
+  // aplatis, scintillement de profondeur). Les quais et les ponts du maillage restent au-dessus.
+  m.positionNode = positionLocal.add(vec3(0, hybrid.mul(0.6), 0));
+  m.polygonOffset = true;
+  m.polygonOffsetFactor = -2;
+  m.polygonOffsetUnits = -4;
   return m;
 }
 
