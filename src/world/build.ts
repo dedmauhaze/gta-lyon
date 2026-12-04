@@ -289,7 +289,7 @@ const SIDEWALK_Y = 0.09;
 
 /**
  * Abaisse le relief sous les chaussées et trottoirs (copie de la grille, réservée au maillage du sol) :
- * chaque sommet du couloir prend le minimum de son voisinage moins 12 cm. Le relief interpolé reste
+ * chaque sommet du couloir descend vers le minimum de son voisinage (16 cm au plus). Le relief interpolé reste
  * ainsi toujours sous le ruban de route, qui échantillonne la grille d'origine (plus de plaques de sol
  * qui percent la chaussée sur les talus et les quais).
  */
@@ -323,7 +323,7 @@ export function carveRoads(g: HeightGrid, roads: RoadData[]): HeightGrid {
       if (rr >= 0 && rr < n && cc >= 0 && cc < n) m = Math.min(m, g.h[rr * n + cc]);
     }
     // Abaissement borné : au bord d'un quai, le voisin est le lit du fleuve (pas de fosse le long des berges).
-    h[r * n + c] = Math.max(m, g.h[r * n + c] - 0.35) - 0.12;
+    h[r * n + c] = Math.max(m, g.h[r * n + c] - 0.12) - 0.04;
   }
   return { ...g, h };
 }
@@ -397,10 +397,14 @@ export function buildRoads(
       if (k > 0) dist.push(dist[k - 1] + Math.hypot(pts[k * 2] - pts[k * 2 - 2], pts[k * 2 + 1] - pts[k * 2 - 1]));
     }
 
-    for (const vr of variants) {
+    const curbInfo = [road.c, road.w, road.o ? 1 : 0, 3];
+    const granite = [0.56, 0.55, 0.53];
+    variants.forEach((vr, vi) => {
       const half = vr.w / 2;
       const info = [road.c, road.w, road.o ? 1 : 0, vr.kind];
-      let prevL = -1, prevR = -1;
+      // Bord extérieur du ruban le plus large : face de bordure en granit (pas de vide sous la route).
+      const skirt = vi === 0 && !ends;
+      let prevL = -1, prevR = -1, prevLb = -1, prevRb = -1;
       for (let k = 0; k < n; k++) {
         const x = pts[k * 2], z = pts[k * 2 + 1];
         const lx = x + nrm[k * 2] * half, lz = z + nrm[k * 2 + 1] * half;
@@ -409,18 +413,30 @@ export function buildRoads(
         const ry = (ends ? ground(x, z) : terrainAt(rx, rz)) + vr.y;
         const L = geo.vert(lx, ly, lz, 0, 1, 0, 0, dist[k], white, info);
         const R = geo.vert(rx, ry, rz, 0, 1, 0, 1, dist[k], white, info);
+        let Lt = -1, Lb = -1, Rt = -1, Rb = -1;
+        if (skirt) {
+          const nx = nrm[k * 2], nz = nrm[k * 2 + 1], nl = Math.hypot(nx, nz) || 1;
+          Lt = geo.vert(lx, ly, lz, nx / nl, 0, nz / nl, 0, dist[k], granite, curbInfo);
+          Lb = geo.vert(lx, ly - 0.6, lz, nx / nl, 0, nz / nl, 0, dist[k], granite, curbInfo);
+          Rt = geo.vert(rx, ry, rz, -nx / nl, 0, -nz / nl, 1, dist[k], granite, curbInfo);
+          Rb = geo.vert(rx, ry - 0.6, rz, -nx / nl, 0, -nz / nl, 1, dist[k], granite, curbInfo);
+        }
         if (k > 0) {
           // (prevL, L, R, prevR) : normale vers le haut
           geo.quad(prevL, L, R, prevR);
+          if (skirt) {
+            geo.quad(prevLb - 1, prevLb, Lb, Lt); // gauche, vers l'extérieur
+            geo.quad(prevRb - 1, Rt, Rb, prevRb); // droite, vers l'extérieur
+          }
           if (collider) {
             const P = geo.pos;
             const v = (i: number) => [P[i * 3], P[i * 3 + 1], P[i * 3 + 2]] as [number, number, number];
             collider.quad(v(prevR), v(R), v(L), v(prevL));
           }
         }
-        prevL = L; prevR = R;
+        prevL = L; prevR = R; prevLb = Lb; prevRb = Rb;
       }
-    }
+    });
 
     // Tablier de pont : flancs et parapets.
     if (ends) {
