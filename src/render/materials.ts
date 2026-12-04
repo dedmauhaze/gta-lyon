@@ -126,9 +126,9 @@ export function createBuildingMaterial(): THREE.MeshStandardNodeMaterial {
     .add(band(winVs, 0.6, 0.63, aa)).min(1).mul(float(1).sub(ground)).mul(float(1).sub(s3));
   const V = normalize(cameraPosition.sub(positionWorld));
   const fres = pow(float(1).sub(abs(dot(normalWorld, V))), 3);
-  const skyRefl = mix(vec3(0.32, 0.40, 0.50), vec3(0.62, 0.72, 0.85), V.y.mul(-1).add(0.5).clamp(0, 1));
+  const skyRefl = mix(vec3(0.45, 0.52, 0.60), vec3(0.78, 0.84, 0.92), V.y.mul(-1).add(0.5).clamp(0, 1));
   const interior = mix(vec3(0.05, 0.055, 0.06), vec3(0.12, 0.11, 0.10), winSeed);
-  const glassCol = mix(interior, skyRefl, fres.mul(0.85).add(0.12)).mul(float(1).sub(lintelShadow));
+  const glassCol = mix(interior, skyRefl, fres.mul(0.75).add(0.25)).mul(float(1).sub(lintelShadow));
   const frameCol = mix(vec3(0.86, 0.84, 0.80), vec3(0.32, 0.30, 0.28), step(0.7, fract(seed.mul(11.3))));
 
   let color: any = mix(wall, frameCol, frame.mul(0.9));

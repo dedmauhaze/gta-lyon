@@ -48,7 +48,7 @@ export class Renderer {
 
   constructor(private canvas: HTMLCanvasElement) {
     this.renderer = new THREE.WebGPURenderer({ canvas, antialias: false, powerPreference: 'high-performance' });
-    this.renderer.toneMapping = THREE.AgXToneMapping;
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.0;
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFShadowMap;
@@ -107,7 +107,7 @@ export class Renderer {
   setPhotoMode(on: boolean) {
     this.photo = on;
     // Tone mapping neutre : les couleurs des photos restent quasi identiques (ACES les assombrit et les désature).
-    this.renderer.toneMapping = on ? THREE.NeutralToneMapping : THREE.AgXToneMapping;
+    this.renderer.toneMapping = on ? THREE.NeutralToneMapping : THREE.ACESFilmicToneMapping;
     this.buildPipeline();
     this.setHour(this.hour);
   }
@@ -134,7 +134,10 @@ export class Renderer {
     this.pipeline = new THREE.RenderPipeline(this.renderer);
     // Anti-crénelage FXAA appliqué après tone mapping (sortie sRGB).
     this.pipeline.outputColorTransform = false;
-    const graded = THREE.TSL.renderOutput(out);
+    // Étalonnage : saturation légèrement relevée, tons chauds (rendu « carte postale »).
+    const mapped = THREE.TSL.renderOutput(out);
+    const lum = THREE.TSL.luminance(mapped.rgb);
+    const graded = vec4(mix(vec4(lum, lum, lum, 1).rgb, mapped.rgb, 1.18).mul(THREE.TSL.vec3(1.03, 1.0, 0.96)).clamp(0, 1), 1);
     const aa = this.quality === 'low' ? graded : fxaa(vec4(graded));
     // Accentuation de netteté (masque flou sur 4 voisins) : rend les textures du photomaillage plus nettes.
     this.pipeline.outputNode = this.photo && this.quality !== 'low' ? sharpen(aa, this.quality === 'high' ? 0.45 : 0.35) : aa;
@@ -169,12 +172,12 @@ export class Renderer {
 
     const fog = this.scene.fog as THREE.Fog;
     // Brume atmosphérique : les lointains se fondent dans le ciel (perspective aérienne).
-    fog.near = this.photo ? 600 : 180;
-    fog.far = this.photo ? 3200 : 1250;
+    fog.near = this.photo ? 600 : 380;
+    fog.far = this.photo ? 3200 : 1700;
     const dayFog = new THREE.Color(0xc5d2dc).lerp(new THREE.Color(0xe0b79a), golden * 0.7);
     fog.color.copy(new THREE.Color(0x0d1320).lerp(dayFog, day));
     // Même exposition dans les deux modes : les bâtiments éclairés (hybride) restent cohérents ; le photomaillage est compensé par sa teinte.
-    this.renderer.toneMappingExposure = 0.55 + 0.3 * day;
+    this.renderer.toneMappingExposure = 0.6 + 0.35 * day;
     // Photos prises en plein jour d'été : on les ramène à leur luminosité d'origine le jour,
     // on les réchauffe au couchant et on les assombrit (teinte bleutée) la nuit.
     const photoDay = new THREE.Color(1, 1, 1).lerp(new THREE.Color(1, 0.78, 0.6), golden * 0.55).multiplyScalar(1 - 0.25 * golden);
