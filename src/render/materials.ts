@@ -2,7 +2,7 @@ import * as THREE from 'three/webgpu';
 import {
   abs, attribute, cameraViewMatrix, clamp, float, floor, fract, fwidth, hash, max, min, mix, mx_noise_float,
   normalize, normalWorld, positionWorld, positionLocal, cameraPosition, screenCoordinate, smoothstep, step, time, uniform, uv, vec2, vec3, vec4, vertexColor,
-  texture, cross, dot, pow, luminance,
+  texture, cross, dot, pow, luminance, length,
 } from 'three/tsl';
 import { tex } from './textures.ts';
 
@@ -49,7 +49,7 @@ export function createBuildingMaterial(): THREE.MeshStandardNodeMaterial {
   const bay = s0.mul(3.3).add(s1.mul(3.6)).add(s2.mul(5.5)).add(s3.mul(1.9)).add(s4.mul(7.0));
   const floorH = s0.mul(3.25).add(s1.mul(2.9)).add(s2.mul(9.0)).add(s3.mul(3.6)).add(s4.mul(6.0));
   const winW = s0.mul(0.42).add(s1.mul(0.36)).add(s2.mul(0.22)).add(s3.mul(0.82)).add(s4.mul(0.5));
-  const winBottom = s0.mul(0.25).add(s1.mul(0.3)).add(s2.mul(0.2)).add(s3.mul(0.12)).add(s4.mul(0.55));
+  const winBottom0 = s0.mul(0.25).add(s1.mul(0.3)).add(s2.mul(0.2)).add(s3.mul(0.12)).add(s4.mul(0.55));
   const winTop = s0.mul(0.86).add(s1.mul(0.8)).add(s2.mul(0.9)).add(s3.mul(0.92)).add(s4.mul(0.85));
 
   const cell = vec2(uv().x.div(bay), uv().y.div(floorH));
@@ -61,10 +61,20 @@ export function createBuildingMaterial(): THREE.MeshStandardNodeMaterial {
   const detail = float(1).sub(smoothstep(0.12, 0.45, fw));
 
   const ground = step(id.y, 0.5); // rez-de-chaussée
+  // Types de face : 0 mur, 1 toit plat, 2 pan de toit, 3 modénature (corniche, balcon), 4 garde-corps ajouré.
+  const isWallF = float(1).sub(step(0.5, face));
+  const isOrn = step(2.5, face).mul(float(1).sub(step(3.5, face)));
+  const isRail = step(3.5, face);
+  // Balcon filant en relief aux 2e et 5e étages (même condition que hasBalconies côté géométrie) :
+  // les fenêtres de ces étages deviennent des portes-fenêtres.
+  const balcony = s0.add(s1).min(1)
+    .mul(step(abs(id.y.sub(2)), 0.1).add(step(abs(id.y.sub(5)), 0.1)).min(1))
+    .mul(step(0.4, fract(seed.mul(3.3)))).mul(step(0.25, fract(seed.mul(13.7))));
+  const winBottom = mix(winBottom0, float(0.03), balcony);
   const hw = winW.mul(0.5);
   const winUpper = band(f.x, float(0.5).sub(hw), float(0.5).add(hw), aa).mul(band(f.y, winBottom, winTop, aa));
   const shop = band(f.x, 0.07, 0.93, aa).mul(band(f.y, 0.04, 0.78, aa)).mul(float(1).sub(s4)).mul(float(1).sub(s2));
-  const windowMask = mix(winUpper, shop, ground).mul(detail);
+  const windowMask = mix(winUpper, shop, ground).mul(detail).mul(isWallF);
 
   // Fenêtres en retrait (parallaxe) : la vitre est 25 cm derrière la façade, l'embrasure apparaît selon l'angle de vue.
   const Vp = normalize(cameraPosition.sub(positionWorld));
@@ -118,7 +128,7 @@ export function createBuildingMaterial(): THREE.MeshStandardNodeMaterial {
   // Fenêtres : encadrement clair, ombre portée du linteau, vitre qui reflète le ciel (Fresnel).
   const hwF = hw.add(0.05);
   const frame = band(f.x, float(0.5).sub(hwF), float(0.5).add(hwF), aa).mul(band(f.y, winBottom.sub(0.04), winTop.add(0.04), aa))
-    .mul(float(1).sub(ground)).mul(float(1).sub(s3)).mul(detail);
+    .mul(float(1).sub(ground)).mul(float(1).sub(s3)).mul(detail).mul(isWallF);
   const winV = f.y.sub(winBottom).div(winTop.sub(winBottom));
   const lintelShadow = smoothstep(0.75, 1.0, winV).mul(0.55);
   const winVs = fs.y.sub(winBottom).div(winTop.sub(winBottom));
@@ -140,10 +150,10 @@ export function createBuildingMaterial(): THREE.MeshStandardNodeMaterial {
 
   // Garde-corps en fer forgé (immeubles anciens) : balcon filant au 2e et au 5e, appuis de fenêtre ailleurs.
   const oldStyle = s0.add(s1).min(1).mul(float(1).sub(ground)).mul(detail);
-  const balconyFloor = step(abs(id.y.sub(2)), 0.1).add(step(abs(id.y.sub(5)), 0.1)).min(1).mul(step(0.4, fract(seed.mul(3.3))));
   const railTop = winBottom.add(0.3);
-  const railX = mix(band(f.x, float(0.5).sub(hw).sub(0.03), float(0.5).add(hw).add(0.03), aa), float(1), balconyFloor);
-  const railZone = band(f.y, winBottom.sub(0.02), railTop, aa).mul(railX).mul(oldStyle).mul(step(0.25, fract(seed.mul(13.7))));
+  const railX = band(f.x, float(0.5).sub(hw).sub(0.03), float(0.5).add(hw).add(0.03), aa);
+  const railZone = band(f.y, winBottom.sub(0.02), railTop, aa).mul(railX).mul(oldStyle).mul(step(0.25, fract(seed.mul(13.7))))
+    .mul(float(1).sub(balcony)).mul(isWallF);
   const bars = smoothstep(0.55, 0.75, fract(uv().x.div(0.12))).add(band(f.y, railTop.sub(0.035), railTop, aa))
     .add(band(f.y, winBottom.sub(0.02), winBottom.add(0.02), aa)).min(1);
   color = mix(color, vec3(0.05, 0.05, 0.055), railZone.mul(bars));
@@ -152,28 +162,38 @@ export function createBuildingMaterial(): THREE.MeshStandardNodeMaterial {
   const roofNoise = mx_noise_float(positionWorld.mul(0.35)).mul(0.08).add(1);
   const roofLines = step(0.5, face.sub(1)).mul(smoothstep(0.0, 0.12, fract(positionWorld.y.mul(3.0))).mul(0.12).add(0.88));
   const roofColor = base.rgb.mul(roofNoise).mul(mix(float(1), roofLines, step(1.5, face)));
-  const isRoof = step(0.5, face);
-  m.colorNode = vec4(mix(color, roofColor, isRoof), 1);
+  const isRoof = step(0.5, face).mul(float(1).sub(step(2.5, face)));
+  // Modénature : pierre claire (teinte du mur éclaircie), grain du matériau et salissures.
+  const ornColor = base.rgb.mul(mix(float(1), texVar, float(0.6))).mul(float(1).add(grime.mul(0.7)));
+  // Garde-corps en fer forgé : barreaux, main courante, lisse basse et volutes simplifiées.
+  const ru = uv().x, rv = uv().y;
+  const railKeep = step(fract(ru.div(0.11)), 0.22)
+    .add(step(rv, 0.06)).add(step(0.93, rv)).add(band(rv, 0.16, 0.2, float(0.002)))
+    .add(step(abs(length(vec2(fract(ru.div(0.44)).sub(0.5).mul(0.44), rv.sub(0.84))).sub(0.07)), 0.012))
+    .min(1);
+  const ironCol = vec3(0.045, 0.045, 0.05);
+  const facadeCol = mix(mix(color, roofColor, isRoof), ornColor, isOrn);
+  m.colorNode = vec4(mix(facadeCol, ironCol, isRail), 1);
 
   const texRough = sample('roughness').r;
-  m.roughnessNode = mix(mix(texRough.mul(0.3).add(0.62), float(0.08), windowMask), float(0.75), isRoof);
+  m.roughnessNode = mix(mix(mix(texRough.mul(0.3).add(0.62), float(0.08), windowMask), float(0.75), isRoof), float(0.45), isRail);
 
   // Relief des matériaux : carte de normales en espace tangent (murs verticaux : T = haut × N, B = haut).
   const nT = sample('normal').xyz.mul(2).sub(1);
-  const isWallN = float(1).sub(step(0.5, face)).mul(float(1).sub(windowMask)).mul(float(1).sub(frame));
+  const isWallN = isWallF.add(isOrn).mul(float(1).sub(windowMask)).mul(float(1).sub(frame));
   const N = normalWorld;
   const T = normalize(cross(vec3(0, 1, 0), N).add(vec3(1e-4, 0, 0)));
   const bumped = normalize(T.mul(nT.x).add(vec3(0, 1, 0).mul(nT.y)).add(N.mul(nT.z)));
   const nWorld = normalize(mix(N, bumped, isWallN.mul(0.9)));
   m.normalNode = normalize(cameraViewMatrix.mul(vec4(nWorld, 0)).xyz);
-  m.maskNode = nearMask();
+  m.maskNode = nearMask().and(railKeep.mul(isRail).add(float(1).sub(isRail)).greaterThan(0.5));
   m.metalnessNode = float(0);
 
   // Nuit : fenêtres allumées aléatoirement, vitrines éclairées.
   const lit = step(0.55, hash(winSeed.mul(91.7))).mul(float(1).sub(closed));
   const warm = mix(vec3(1.0, 0.72, 0.42), vec3(0.85, 0.9, 1.0), step(0.85, winSeed));
   const shopGlow = ground.mul(1.6);
-  m.emissiveNode = warm.mul(windowMask.mul(lit.add(shopGlow)).mul(nightFactor).mul(float(1).sub(isRoof)).mul(1.4));
+  m.emissiveNode = warm.mul(windowMask.mul(lit.add(shopGlow)).mul(nightFactor).mul(isWallF).mul(1.4));
   return m;
 }
 

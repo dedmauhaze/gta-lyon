@@ -187,7 +187,7 @@ function triangulateRoof(geo: Geom, ring: number[], y: number, color: number[], 
   for (const [a, b, c] of tris) upTri(geo, base + a, base + b, base + c);
 }
 
-function addFace(geo: Geom, pts: number[][], color: number[], info: number[]) {
+function addFace(geo: Geom, pts: number[][], color: number[], info: number[], uvs?: number[][]) {
   // pts : 3 ou 4 sommets [x, y, z], ordre antihoraire vu de l'extérieur
   const [a, b, c] = pts;
   const ux = b[0] - a[0], uy = b[1] - a[1], uz = b[2] - a[2];
@@ -195,8 +195,89 @@ function addFace(geo: Geom, pts: number[][], color: number[], info: number[]) {
   let nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
   const l = Math.hypot(nx, ny, nz) || 1;
   nx /= l; ny /= l; nz /= l;
-  const ids = pts.map((p) => geo.vert(p[0], p[1], p[2], nx, ny, nz, p[0] + p[2], p[1], color, info));
+  const ids = pts.map((p, i) => geo.vert(p[0], p[1], p[2], nx, ny, nz, uvs ? uvs[i][0] : p[0] + p[2], uvs ? uvs[i][1] : p[1], color, info));
   if (ids.length === 4) geo.quad(ids[0], ids[1], ids[2], ids[3]); else geo.tri(ids[0], ids[1], ids[2]);
+}
+
+// ---------------------------------------------------------------------------
+// Modénature des immeubles anciens (LOD proche) : corniche, bandeau, balcons filants en saillie.
+// Les paramètres reprennent ceux du shader (createBuildingMaterial) pour rester alignés sur ses fenêtres.
+// ---------------------------------------------------------------------------
+
+const F_ORN = 3, F_RAIL = 4;
+/** fract() en float32, comme sur le GPU (la graine passe par un attribut Float32). */
+const fract32 = (r: number, k: number) => { const v = Math.fround(Math.fround(r) * Math.fround(k)); return v - Math.floor(v); };
+/** Le balcon filant aux 2e et 5e étages : même condition que dans le shader. */
+export function hasBalconies(seed: number, style: number) {
+  return (style === 0 || style === 1) && fract32(seed, 3.3) >= 0.4 && fract32(seed, 13.7) >= 0.25;
+}
+const STYLE_FLOOR_H = [3.25, 2.9];
+
+/** Anneau décalé vers l'extérieur de `d` mètres (sommets en onglet, longueur bornée). */
+function offsetRing(ring: number[], d: number): number[] {
+  const n = ring.length / 2, out: number[] = [];
+  for (let k = 0; k < n; k++) {
+    const p = (k + n - 1) % n, q = (k + 1) % n;
+    let ax = ring[k * 2] - ring[p * 2], az = ring[k * 2 + 1] - ring[p * 2 + 1];
+    let bx = ring[q * 2] - ring[k * 2], bz = ring[q * 2 + 1] - ring[k * 2 + 1];
+    const la = Math.hypot(ax, az) || 1, lb = Math.hypot(bx, bz) || 1;
+    ax /= la; az /= la; bx /= lb; bz /= lb;
+    let mx = -az - bz, mz = ax + bx;
+    const ml = Math.hypot(mx, mz);
+    if (ml < 1e-3) { mx = -bz; mz = bx; } else { mx /= ml; mz /= ml; }
+    const s = d / Math.max(mx * -bz + mz * bx, 0.4);
+    out.push(ring[k * 2] + mx * s, ring[k * 2 + 1] + mz * s);
+  }
+  return out;
+}
+
+/** Bande en saillie tout autour du bâtiment (corniche, bandeau) : faces avant, dessous et dessus. */
+function addBand(geo: Geom, ring: number[], y0: number, y1: number, depth: number, color: number[], info: number[], withTop = true) {
+  const out = offsetRing(ring, depth), n = ring.length / 2;
+  let u = 0;
+  for (let k = 0; k < n; k++) {
+    const q = (k + 1) % n;
+    const len = Math.hypot(ring[q * 2] - ring[k * 2], ring[q * 2 + 1] - ring[k * 2 + 1]);
+    if (len < 0.01) continue;
+    const ik = [ring[k * 2], 0, ring[k * 2 + 1]], iq = [ring[q * 2], 0, ring[q * 2 + 1]];
+    const ok = [out[k * 2], 0, out[k * 2 + 1]], oq = [out[q * 2], 0, out[q * 2 + 1]];
+    const at = (p: number[], y: number) => [p[0], y, p[2]];
+    const h = y1 - y0;
+    addFace(geo, [at(ok, y0), at(oq, y0), at(oq, y1), at(ok, y1)], color, info, [[u, 0], [u + len, 0], [u + len, h], [u, h]]);
+    addFace(geo, [at(ik, y0), at(iq, y0), at(oq, y0), at(ok, y0)], color, info, [[u, 0], [u + len, 0], [u + len, depth], [u, depth]]);
+    if (withTop) addFace(geo, [at(ik, y1), at(ok, y1), at(oq, y1), at(iq, y1)], color, info, [[u, 0], [u, depth], [u + len, depth], [u + len, 0]]);
+    u += len;
+  }
+}
+
+const BALC_DEPTH = 0.7, BALC_THICK = 0.16, RAIL_H = 1.0;
+
+/** Balcon filant d'un pan de mur : dalle de pierre en saillie et garde-corps ajouré (double face). */
+function addBalcony(geo: Geom, x0: number, z0: number, x1: number, z1: number, y: number, color: number[], info: number[], railInfo: number[]) {
+  const dx = x1 - x0, dz = z1 - z0, len = Math.hypot(dx, dz);
+  const tx = dx / len, tz = dz / len, nx = -tz, nz = tx;
+  const m = 0.35; // retrait aux angles du bâtiment
+  if (len < 2 * m + 2.5) return;
+  const ax = x0 + tx * m, az = z0 + tz * m, bx = x1 - tx * m, bz = z1 - tz * m;
+  const D = BALC_DEPTH, L = len - 2 * m;
+  const P = (x: number, z: number, out: number, yy: number) => [x + nx * out, yy, z + nz * out];
+  const yb = y - BALC_THICK;
+  // dalle : avant, dessous, dessus, deux joues
+  addFace(geo, [P(ax, az, D, yb), P(bx, bz, D, yb), P(bx, bz, D, y), P(ax, az, D, y)], color, info, [[0, 0], [L, 0], [L, BALC_THICK], [0, BALC_THICK]]);
+  addFace(geo, [P(ax, az, 0, yb), P(bx, bz, 0, yb), P(bx, bz, D, yb), P(ax, az, D, yb)], color, info, [[0, 0], [L, 0], [L, D], [0, D]]);
+  addFace(geo, [P(ax, az, 0, y), P(ax, az, D, y), P(bx, bz, D, y), P(bx, bz, 0, y)], color, info, [[0, 0], [0, D], [L, D], [L, 0]]);
+  addFace(geo, [P(ax, az, 0, yb), P(ax, az, D, yb), P(ax, az, D, y), P(ax, az, 0, y)], color, info, [[0, 0], [D, 0], [D, BALC_THICK], [0, BALC_THICK]]);
+  addFace(geo, [P(bx, bz, D, yb), P(bx, bz, 0, yb), P(bx, bz, 0, y), P(bx, bz, D, y)], color, info, [[0, 0], [D, 0], [D, BALC_THICK], [0, BALC_THICK]]);
+  // garde-corps : façade + retours latéraux, chacun visible des deux côtés
+  const r = D - 0.04, yt = y + RAIL_H, iron = [0.06, 0.06, 0.065];
+  const rail = (p0: number[], p1: number[], w: number) => {
+    const q0 = [p0[0], y, p0[2]], q1 = [p1[0], y, p1[2]], q2 = [p1[0], yt, p1[2]], q3 = [p0[0], yt, p0[2]];
+    addFace(geo, [q0, q1, q2, q3], iron, railInfo, [[0, 0], [w, 0], [w, RAIL_H], [0, RAIL_H]]);
+    addFace(geo, [q1, q0, q3, q2], iron, railInfo, [[w, 0], [0, 0], [0, RAIL_H], [w, RAIL_H]]);
+  };
+  rail(P(ax, az, r, y), P(bx, bz, r, y), L);
+  rail(P(ax, az, 0, y), P(ax, az, r, y), r);
+  rail(P(bx, bz, r, y), P(bx, bz, 0, y), r);
 }
 
 export function buildBuildings(list: BuildingData[], g: HeightGrid, collider: ColliderAcc | null): GeomArrays | null {
@@ -236,6 +317,30 @@ export function buildBuildings(list: BuildingData[], g: HeightGrid, collider: Co
       geo.quad(a, bb, c, d);
       collider?.quad([x0, base, z0], [x1, base, z1], [x1, top, z1], [x0, top, z0]);
       u += len;
+    }
+
+    // Modénature en relief, uniquement de près (le LOD lointain garde le décor peint).
+    if (collider && (b.s === 0 || b.s === 1) && b.h >= 6) {
+      const fh = STYLE_FLOOR_H[b.s], H = top - gavg;
+      const ornColor = wallColor.map((v) => Math.min(1, v * 1.07 + 0.04));
+      const ornInfo = [b.r, F_ORN, b.s, gavg];
+      const railInfo = [b.r, F_RAIL, b.s, gavg];
+      if (b.s === 0) {
+        addBand(geo, ring, top - 0.55, top, 0.42, ornColor, ornInfo); // corniche
+        if (H > fh * 2) addBand(geo, ring, gavg + fh - 0.12, gavg + fh + 0.14, 0.14, ornColor, ornInfo, false); // bandeau sur le rez-de-chaussée
+      } else {
+        addBand(geo, ring, top - 0.22, top, 0.3, ornColor, ornInfo); // débord de toit
+      }
+      if (hasBalconies(b.r, b.s)) {
+        for (const j of [2, 5]) {
+          if ((j + 1) * fh > H - 0.3) continue;
+          const y = gavg + j * fh + 0.02;
+          for (let k = 0; k < n; k++) {
+            const q = (k + 1) % n;
+            addBalcony(geo, ring[k * 2], ring[k * 2 + 1], ring[q * 2], ring[q * 2 + 1], y, ornColor, ornInfo, railInfo);
+          }
+        }
+      }
     }
 
     // Toiture : brisis « à la lyonnaise » (mansarde) ou croupe, sinon toit plat.
