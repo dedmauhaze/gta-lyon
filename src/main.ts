@@ -64,17 +64,19 @@ async function main() {
     tiles.setPhotoMode(on);
     r.setPhotoMode(on);
     blob.visible = on;
+    cam.restPitch = on ? 0.32 : 0.22;
   };
-  setPhoto(photoOn);
-  if (photoOn) {
-    photo.init().then((ok) => { if (!ok) { setPhoto(false); toast('Ville photoréaliste indisponible : rendu procédural'); } });
-  }
 
   const input = new Input();
   const car = new Car(world, RAPIER, r.scene);
   car.place(START.x, 200, START.z, 0);
   car.setFrozen(true);
   const cam = new ChaseCamera(r.camera, canvas, world, RAPIER);
+  cam.occluder = (o, d, len) => (photoOn ? photo.raycast(o, d, len) : null);
+  setPhoto(photoOn);
+  if (photoOn) {
+    photo.init().then((ok) => { if (!ok) { setPhoto(false); toast('Ville photoréaliste indisponible : rendu procédural'); } });
+  }
   const audio = new EngineAudio();
   const minimap = new Minimap($<HTMLCanvasElement>('minimap'));
   tiles.onTileChange = () => minimap.sync([...tiles.tiles.values()]);

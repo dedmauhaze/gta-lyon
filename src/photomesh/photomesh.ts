@@ -29,7 +29,7 @@ interface Want { n: PNode; pri: number }
 const SETTINGS: Record<Quality, { sse: number; minGE: number; budget: number; maxTex: number; inFlight: number }> = {
   // minGE 1.2 ≈ tuiles de 70 m (~7 cm/pixel) ; 0.6 ≈ 35 m (~3,5 cm/pixel). Les feuilles (18 m) sont inutiles en conduite.
   low: { sse: 40, minGE: 2.4, budget: 120, maxTex: 512, inFlight: 4 },
-  medium: { sse: 28, minGE: 1.2, budget: 220, maxTex: 1024, inFlight: 6 },
+  medium: { sse: 28, minGE: 0.6, budget: 220, maxTex: 1024, inFlight: 6 },
   high: { sse: 18, minGE: 0.6, budget: 360, maxTex: 1024, inFlight: 8 },
 };
 
@@ -43,6 +43,7 @@ const MAX_REFINE_DIST = 2500;
 const tmpBox = new THREE.Box3();
 const ZERO = vec3(0, 0, 0);
 const tmpMat = new THREE.Matrix4();
+const rayc = new THREE.Raycaster();
 
 /**
  * Streaming du photomaillage 3D Grand Lyon (3D Tiles, raffinement REPLACE).
@@ -399,6 +400,18 @@ export class PhotoMesh {
     const med = diffs[Math.floor(diffs.length / 2)];
     this.offset += med * gain;
     return med;
+  }
+
+  /** Distance du premier impact du rayon avec le maillage fin affiché (anti-traversée de la caméra). */
+  raycast(origin: THREE.Vector3, dir: THREE.Vector3, far: number): number | null {
+    if (!this.group.visible) return null;
+    const fine = this.shown.filter((n) => n.ge <= 2.6).flatMap((n) => n.obj ?? []);
+    if (!fine.length) return null;
+    rayc.set(origin, dir);
+    rayc.near = 0.5;
+    rayc.far = far;
+    const hit = rayc.intersectObjects(fine, false)[0];
+    return hit ? hit.distance : null;
   }
 
   stats() {
