@@ -20,7 +20,13 @@ page.on('pageerror', (e) => log.push(`[pageerror] ${e.message}`));
 
 const info = () => page.evaluate(() => document.getElementById('info')?.textContent + ' | ' + document.getElementById('loading-text')?.textContent);
 const shot = async (name) => {
-  const jpg = await page.screenshot({ path: `shots/${name}.jpg`, type: 'jpeg', quality: 72, timeout: 120_000 });
+  let jpg;
+  try {
+    jpg = await page.screenshot({ path: `shots/${name}.jpg`, type: 'jpeg', quality: 72, timeout: 120_000 });
+  } catch (err) {
+    log.push(`[shot-echec] ${name} : ${err.message.split('\n')[0]}`);
+    return;
+  }
   log.push(`[shot] ${name} :: ${(await info()).replace(/\n/g, ' / ')}`);
   // Copie dans le journal (les artefacts ne sont pas toujours téléchargeables).
   if (process.env.SHOTS_IN_LOG) console.log(`@@SHOT ${name} ${jpg.toString('base64')}`);
@@ -92,6 +98,11 @@ try {
       const y = await page.evaluate(() => window.__game.car.body.translation().y);
       minY = Math.min(minY, y);
     }
+    const diag = await page.evaluate(() => {
+      const g = window.__game, t = g.car.body.translation();
+      return { thr: g.input.throttle, v: g.car.speed, started: g.started, ready: g.tiles.isNearReady(t.x, t.z), type: g.car.body.bodyType(), focus: document.activeElement?.id };
+    });
+    log.push(`[conduite-diag] ${name} ${JSON.stringify(diag)}`);
     await page.keyboard.up('KeyW');
     const p1 = await page.evaluate(() => { const t = window.__game.car.body.translation(); return [t.x, t.y, t.z]; });
     const moved = Math.hypot(p1[0] - p0[0], p1[2] - p0[2]);

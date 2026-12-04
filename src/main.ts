@@ -245,7 +245,7 @@ async function main() {
   });
 
   // Accès debug depuis la console.
-  (window as unknown as Record<string, unknown>).__game = { r, tiles, car, world, cam, photo };
+  (window as unknown as Record<string, unknown>).__game = { r, tiles, car, world, cam, photo, input, get started() { return started; } };
 }
 
 main().catch((err) => {
