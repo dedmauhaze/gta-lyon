@@ -1,5 +1,5 @@
 import * as THREE from 'three/webgpu';
-import { pass, mrt, output, emissive, vec4 } from 'three/tsl';
+import { pass, mrt, output, emissive, vec2, vec4, convertToTexture, screenUV, screenSize } from 'three/tsl';
 import { bloom } from 'three/addons/tsl/display/BloomNode.js';
 import { fxaa } from 'three/addons/tsl/display/FXAANode.js';
 import { SkyMesh } from 'three/addons/objects/SkyMesh.js';
@@ -8,6 +8,19 @@ import { nightFactor } from './materials.ts';
 export type Quality = 'low' | 'medium' | 'high';
 
 const SHADOW_RANGE = 70;
+
+/** Masque flou : c + k·(4c − voisins), borné pour éviter les halos. */
+function sharpen(node: any, k: number) {
+  const tex = convertToTexture(node);
+  const px = vec2(1, 1).div(screenSize);
+  const c = tex.sample(screenUV);
+  const n = tex.sample(screenUV.add(vec2(0, px.y)));
+  const s = tex.sample(screenUV.sub(vec2(0, px.y)));
+  const e = tex.sample(screenUV.add(vec2(px.x, 0)));
+  const w = tex.sample(screenUV.sub(vec2(px.x, 0)));
+  const edge = c.rgb.mul(4).sub(n.rgb).sub(s.rgb).sub(e.rgb).sub(w.rgb).clamp(-0.12, 0.12);
+  return vec4(c.rgb.add(edge.mul(k)).clamp(0, 1), 1);
+}
 
 /** Rendu : renderer WebGPU (repli WebGL2 automatique), ciel physique, soleil, ombres, post-traitement. */
 export class Renderer {
@@ -111,7 +124,9 @@ export class Renderer {
     // Anti-crénelage FXAA appliqué après tone mapping (sortie sRGB).
     this.pipeline.outputColorTransform = false;
     const graded = THREE.TSL.renderOutput(out);
-    this.pipeline.outputNode = this.quality === 'low' ? graded : fxaa(vec4(graded));
+    const aa = this.quality === 'low' ? graded : fxaa(vec4(graded));
+    // Accentuation de netteté (masque flou sur 4 voisins) : rend les textures du photomaillage plus nettes.
+    this.pipeline.outputNode = this.photo && this.quality !== 'low' ? sharpen(aa, this.quality === 'high' ? 0.45 : 0.35) : aa;
   }
 
   resize() {

@@ -1,5 +1,5 @@
 import * as THREE from 'three/webgpu';
-import { vec3 } from 'three/tsl';
+import { abs, cameraPosition, cross, dFdx, dFdy, float, mix, mx_noise_float, normalize, output, positionWorld, smoothstep, vec3, vec4 } from 'three/tsl';
 import { lonLatToLocal } from '../geo.ts';
 import { WORLD_BOUNDS } from '../config.ts';
 import type { Quality } from '../render/renderer.ts';
@@ -29,8 +29,8 @@ interface Want { n: PNode; pri: number }
 const SETTINGS: Record<Quality, { sse: number; minGE: number; budget: number; maxTex: number; inFlight: number }> = {
   // minGE 1.2 ≈ tuiles de 70 m (~7 cm/pixel) ; 0.6 ≈ 35 m (~3,5 cm/pixel). Les feuilles (18 m) sont inutiles en conduite.
   low: { sse: 40, minGE: 2.4, budget: 120, maxTex: 512, inFlight: 4 },
-  medium: { sse: 28, minGE: 0.6, budget: 220, maxTex: 1024, inFlight: 6 },
-  high: { sse: 18, minGE: 0.6, budget: 360, maxTex: 1024, inFlight: 8 },
+  medium: { sse: 28, minGE: 0.3, budget: 220, maxTex: 1024, inFlight: 6 },
+  high: { sse: 18, minGE: 0.3, budget: 360, maxTex: 1024, inFlight: 8 },
 };
 
 /** Mailles grossières (vues de loin) : texture réduite pour économiser la mémoire vidéo. */
@@ -39,6 +39,22 @@ const COARSE_GE = 2.4;
 const HORIZON = 500;
 /** Au-delà (m), plus de raffinement : le brouillard masque les détails. */
 const MAX_REFINE_DIST = 2500;
+
+/**
+ * Micro-détail procédural appliqué près de la caméra : grain d'enrobé / de dalles au sol, d'enduit sur les murs.
+ * Les photos (5,5 cm/pixel) paraissent floues vues à hauteur de rue ; ce grain fin redonne de la netteté perçue.
+ */
+const DETAIL = (() => {
+  const p = positionWorld;
+  const n = normalize(cross(dFdx(p), dFdy(p)));
+  const ground = smoothstep(0.75, 0.9, abs(n.y));
+  const near = float(1).sub(smoothstep(12, 55, p.distance(cameraPosition)));
+  const g1 = mx_noise_float(p.mul(9)).mul(0.07);
+  const g2 = mx_noise_float(p.mul(31)).mul(0.05);
+  const wall = mx_noise_float(p.mul(vec3(6, 14, 6))).mul(0.045);
+  const detail = float(1).add(mix(wall, g1.add(g2), ground).mul(near));
+  return vec4(output.rgb.mul(detail), output.a);
+})();
 
 const tmpBox = new THREE.Box3();
 const ZERO = vec3(0, 0, 0);
@@ -334,6 +350,8 @@ export class PhotoMesh {
       const mat = new THREE.MeshBasicNodeMaterial({ map, color: this.tint, side: THREE.DoubleSide });
       // Sortie émissive explicite (MRT du bloom) : sinon la variable n'est pas initialisée en WebGL.
       (mat as unknown as { emissiveNode: unknown }).emissiveNode = ZERO;
+      // Grain de détail près de la caméra (graphe de nœuds partagé : un seul shader pour toutes les tuiles).
+      mat.outputNode = DETAIL;
       this.materials.add(mat);
       const mesh = new THREE.Mesh(geo, mat);
       mesh.position.set(msg.center[0], msg.center[1], msg.center[2]);

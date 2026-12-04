@@ -8,6 +8,7 @@ on:
       - src/render/**
       - scripts/photomesh-index.ts
       - scripts/smoke.mjs
+      - scripts/probe-lod2.ts
       - .github/workflows/photomesh.yml
   workflow_dispatch:
 
@@ -28,6 +29,9 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run photomesh-index
+      - name: Sonde LOD2 texturé
+        continue-on-error: true
+        run: node --experimental-transform-types scripts/probe-lod2.ts
       - name: Commit de l'index
         run: |
           git config user.name "github-actions[bot]"
