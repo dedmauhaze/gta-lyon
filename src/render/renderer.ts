@@ -160,7 +160,8 @@ export class Renderer {
     fog.far = this.photo ? 3200 : 1150;
     const dayFog = new THREE.Color(0xc5d2dc).lerp(new THREE.Color(0xe0b79a), golden * 0.7);
     fog.color.copy(new THREE.Color(0x0d1320).lerp(dayFog, day));
-    this.renderer.toneMappingExposure = this.photo ? 0.75 + 0.25 * day : 0.5 + 0.12 * day;
+    // Même exposition dans les deux modes : les bâtiments éclairés (hybride) restent cohérents ; le photomaillage est compensé par sa teinte.
+    this.renderer.toneMappingExposure = 0.5 + 0.12 * day;
     // Photos prises en plein jour d'été : on les ramène à leur luminosité d'origine le jour,
     // on les réchauffe au couchant et on les assombrit (teinte bleutée) la nuit.
     const photoDay = new THREE.Color(1, 1, 1).lerp(new THREE.Color(1, 0.78, 0.6), golden * 0.55).multiplyScalar(1 - 0.25 * golden);

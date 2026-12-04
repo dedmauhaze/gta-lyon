@@ -9,6 +9,7 @@ on:
       - scripts/photomesh-index.ts
       - scripts/smoke.mjs
       - scripts/probe-lod2.ts
+      - scripts/probe-textures.ts
       - .github/workflows/photomesh.yml
   workflow_dispatch:
 
@@ -32,6 +33,9 @@ jobs:
       - name: Sonde LOD2 texturé
         continue-on-error: true
         run: node --experimental-transform-types scripts/probe-lod2.ts
+      - name: Sonde textures CC0
+        continue-on-error: true
+        run: node --experimental-transform-types scripts/probe-textures.ts
       - name: Commit de l'index
         run: |
           git config user.name "github-actions[bot]"
