@@ -590,7 +590,7 @@ export function createTreeMaterial(): THREE.MeshStandardNodeMaterial {
   const toFrag = normalize(positionWorld.sub(cameraPosition));
   const back = pow(max(dot(toFrag, sunDirU), 0), 5).mul(smoothstep(-0.05, 0.1, sunDirU.y));
   const edgeLit = float(1).sub(isCore).mul(smoothstep(4.0, 7.5, positionLocal.y).mul(0.5).add(0.5));
-  m.emissiveNode = leafCol.mul(vec3(1.2, 1.25, 0.55)).mul(back).mul(edgeLit).mul(isLeaf).mul(0.9);
+  m.emissiveNode = mix(leafCol, vec3(0.30, 0.30, 0.10), 0.35).mul(back).mul(edgeLit).mul(isLeaf).mul(nearLeaf.mul(0.25).add(0.2));
   // Découpe : plus couvrante au loin (le houppier reste plein, sans pointillés).
   const thr = mix(float(0.02), float(-0.25), smoothstep(8, 60, camDist()));
   const cutFar = foliage.greaterThan(thr);
