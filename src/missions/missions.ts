@@ -60,6 +60,8 @@ export class Missions {
   private hint: { x: number; z: number } | null = null;
   /** Chapitre dont on traverse le cercle de départ sans s'arrêter. */
   private startHint: Chapter | null = null;
+  /** Durée restante du rappel « touche J » affiché au démarrage. */
+  private tip = 0;
 
   private objEl: HTMLDivElement;
   private cardEl: HTMLDivElement;
@@ -105,6 +107,7 @@ export class Missions {
   resume() {
     const t = this.target();
     if (t) this.hooks.setWaypoint({ x: t.x, z: t.z });
+    else this.tip = 10;
     this.renderObjective(Infinity);
   }
 
@@ -126,6 +129,7 @@ export class Missions {
 
   update(dt: number, x: number, z: number, speed: number) {
     this.time += dt;
+    this.tip = Math.max(0, this.tip - dt);
     this.player = { x, z };
     const v = Math.abs(speed);
     if (this.cardAt && Math.hypot(x - this.cardAt.x, z - this.cardAt.z) > 150) this.closeCard();
@@ -210,8 +214,9 @@ export class Missions {
       return;
     }
     if (!c) {
-      this.objEl.hidden = !this.hint;
+      this.objEl.hidden = !this.hint && !this.tip;
       if (this.hint) this.objEl.innerHTML = `<small>Lieu secret</small><b>Quelque chose se cache dans le coin…</b>`;
+      else if (this.tip) this.objEl.innerHTML = `<small>Histoire de Lyon</small><b>Touche J : journal des missions</b>`;
       return;
     }
     const stop = c.stops[this.save.step];
