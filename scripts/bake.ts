@@ -8,7 +8,7 @@ import { overpassQuery, processOsm, type OverpassJson } from '../src/data/proces
 import { OVERPASS_ENDPOINTS, WORLD_BOUNDS } from '../src/config.ts';
 
 const AREAS = {
-  presquile: { south: 45.738, west: 4.805, north: 45.778, east: 4.852 },
+  presquile: { south: 45.738, west: 4.805, north: 45.788, east: 4.866 }, // + parc de la Tête d'Or entier
   lyon: WORLD_BOUNDS,
 };
 const arg = process.argv.find((a) => a.startsWith('--area='))?.split('=')[1] ?? 'presquile';

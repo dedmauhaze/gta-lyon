@@ -2,7 +2,7 @@ import { ShapeUtils, Vector2 } from 'three';
 import { signedArea } from '../data/clip.ts';
 import { hash01 } from '../data/process.ts';
 import { sampleHeight, type HeightGrid } from '../data/terrain.ts';
-import { isDrivable, ROAD_CLASS, type BuildingData, type RoadData, type TileData } from '../data/types.ts';
+import { GREEN, isDrivable, ROAD_CLASS, type BuildingData, type GreenArea, type RoadData, type TileData } from '../data/types.ts';
 import type { GeomArrays } from './buildTypes.ts';
 
 /** Accumulateur de géométrie non indexée par faces (normales plates) ou indexée. */
@@ -1062,12 +1062,101 @@ export function buildRails(trams: number[][], g: HeightGrid): GeomArrays | null 
 }
 
 /** Arbres : position au sol + échelle. */
-export function buildTrees(trees: number[], g: HeightGrid): Float32Array {
-  const out = new Float32Array((trees.length / 2) * 4);
+export function buildTrees(trees: number[], g: HeightGrid, extra: number[] = []): Float32Array {
+  const n = trees.length / 2;
+  const out = new Float32Array((n + extra.length / 3) * 4);
   for (let k = 0, o = 0; k < trees.length; k += 2, o += 4) {
     const x = trees[k], z = trees[k + 1];
     out[o] = x; out[o + 1] = sampleHeight(g, x, z); out[o + 2] = z;
     out[o + 3] = 0.75 + hash01(Math.round(x * 7919 + z * 104729)) * 0.6;
+  }
+  for (let k = 0, o = n * 4; k < extra.length; k += 3, o += 4) {
+    out[o] = extra[k]; out[o + 1] = sampleHeight(g, extra[k], extra[k + 1]); out[o + 2] = extra[k + 1];
+    out[o + 3] = extra[k + 2];
+  }
+  return out;
+}
+
+/** Couvert arboré lu sur l'orthophoto : (x, z) → [0, 1] (1 = houppier sombre et vert). */
+export type CanopyFn = (x: number, z: number) => number;
+
+/**
+ * Peuple les espaces verts OSM (parcs, bois, fourrés) d'arbres : [x, z, échelle] × n.
+ * Avec l'orthophoto, les arbres suivent le couvert réel (houppiers sombres) ; sans elle, densité par type.
+ * Routes, bâtiments, eau et arbres déjà cartographiés sont évités.
+ */
+export function plantGreen(
+  green: GreenArea[], roads: RoadData[], buildings: BuildingData[], mapped: number[],
+  inWater: (x: number, z: number) => boolean, minX: number, minZ: number, size: number, canopy: CanopyFn | null,
+): number[] {
+  const out: number[] = [];
+  if (!green.length) return out;
+  const C = 2, N = Math.ceil(size / C);
+  const blocked = new Uint8Array(N * N);
+  const cell = (x: number, z: number) => {
+    const cx = Math.floor((x - minX) / C), cz = Math.floor((z - minZ) / C);
+    return cx < 0 || cz < 0 || cx >= N || cz >= N ? -1 : cz * N + cx;
+  };
+  const mark = (x: number, z: number, r: number) => {
+    const c0x = Math.floor((x - r - minX) / C), c1x = Math.floor((x + r - minX) / C);
+    const c0z = Math.floor((z - r - minZ) / C), c1z = Math.floor((z + r - minZ) / C);
+    for (let cz = Math.max(0, c0z); cz <= Math.min(N - 1, c1z); cz++)
+      for (let cx = Math.max(0, c0x); cx <= Math.min(N - 1, c1x); cx++) {
+        const dx = minX + (cx + 0.5) * C - x, dz = minZ + (cz + 0.5) * C - z;
+        if (dx * dx + dz * dz <= r * r) blocked[cz * N + cx] = 1;
+      }
+  };
+  // Chaussées et chemins (marge pour les houppiers), bâtiments, arbres déjà présents.
+  for (const r of roads) {
+    const rad = r.w / 2 + (r.c >= ROAD_CLASS.pedestrian ? 1 : 2.5);
+    for (let k = 0; k + 3 < r.pts.length; k += 2) {
+      const ax = r.pts[k], az = r.pts[k + 1], dx = r.pts[k + 2] - ax, dz = r.pts[k + 3] - az;
+      const steps = Math.max(1, Math.ceil(Math.hypot(dx, dz) / C));
+      for (let s = 0; s <= steps; s++) mark(ax + (dx * s) / steps, az + (dz * s) / steps, rad);
+    }
+  }
+  for (const bd of buildings) {
+    const p = bd.pts;
+    let x0 = Infinity, z0 = Infinity, x1 = -Infinity, z1 = -Infinity;
+    for (let k = 0; k < p.length; k += 2) { x0 = Math.min(x0, p[k]); x1 = Math.max(x1, p[k]); z0 = Math.min(z0, p[k + 1]); z1 = Math.max(z1, p[k + 1]); }
+    for (let z = z0 - 2; z <= z1 + 2; z += C) for (let x = x0 - 2; x <= x1 + 2; x += C) {
+      const c = cell(x, z);
+      if (c >= 0 && !blocked[c] && (pointInPolygon(x, z, p) || pointInPolygon(x + 2, z, p) || pointInPolygon(x - 2, z, p) || pointInPolygon(x, z + 2, p) || pointInPolygon(x, z - 2, p))) blocked[c] = 1;
+    }
+  }
+  for (let k = 0; k < mapped.length; k += 2) mark(mapped[k], mapped[k + 1], 3.5);
+
+  // Bois d'abord (plus denses), puis parcs, fourrés et pelouses.
+  const order = [GREEN.wood, GREEN.park, GREEN.scrub, GREEN.grass];
+  const SPACING = [8, 6.5, 4.5, 8];
+  const MAX = 2500;
+  for (const kind of order) {
+    for (const a of green) {
+      if (a.k !== kind) continue;
+      const p = a.pts, sp = SPACING[kind];
+      let x0 = Infinity, z0 = Infinity, x1 = -Infinity, z1 = -Infinity;
+      for (let k = 0; k < p.length; k += 2) { x0 = Math.min(x0, p[k]); x1 = Math.max(x1, p[k]); z0 = Math.min(z0, p[k + 1]); z1 = Math.max(z1, p[k + 1]); }
+      // Grille alignée sur le monde : continuité d'une tuile à l'autre.
+      for (let gz = Math.floor(z0 / sp); gz * sp <= z1; gz++) for (let gx = Math.floor(x0 / sp); gx * sp <= x1; gx++) {
+        if (out.length >= MAX * 3) return out;
+        const h = gx * 73856093 ^ gz * 19349663;
+        const x = (gx + 0.15 + hash01(h) * 0.7) * sp, z = (gz + 0.15 + hash01(h + 1) * 0.7) * sp;
+        const c = cell(x, z);
+        if (c < 0 || blocked[c] || !pointInPolygon(x, z, p) || inWater(x, z)) continue;
+        const r = hash01(h + 2);
+        let keep: boolean;
+        if (canopy) {
+          const v = canopy(x, z);
+          keep = v > (kind === GREEN.wood ? 0.2 : 0.3) && r < 0.6 + v * 0.5;
+        } else {
+          keep = r < [0.35, 0.85, 0.7, 0][kind];
+        }
+        if (!keep) continue;
+        const scale = kind === GREEN.scrub ? 0.45 + hash01(h + 3) * 0.3 : 0.9 + hash01(h + 3) * 0.6;
+        out.push(Math.round(x * 10) / 10, Math.round(z * 10) / 10, Math.round(scale * 100) / 100);
+        mark(x, z, kind === GREEN.scrub ? 2 : 3.5);
+      }
+    }
   }
   return out;
 }
