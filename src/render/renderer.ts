@@ -3,12 +3,15 @@ import { pass, mrt, output, emissive, normalView, vec2, vec4, mix, float, conver
 import { ao } from 'three/addons/tsl/display/GTAONode.js';
 import { bloom } from 'three/addons/tsl/display/BloomNode.js';
 import { fxaa } from 'three/addons/tsl/display/FXAANode.js';
+import { ssr } from 'three/addons/tsl/display/SSRNode.js';
 import { SkyMesh } from 'three/addons/objects/SkyMesh.js';
 import { nightFactor } from './materials.ts';
 
 export type Quality = 'low' | 'medium' | 'high';
 
 const SHADOW_RANGE = 70;
+/** Reflets en espace écran : qualité haute uniquement (forçables avec ?ssr=1, désactivables avec ?ssr=0). */
+const SSR_PARAM = new URLSearchParams(location.search).get('ssr');
 
 /** Masque flou : c + k·(4c − voisins), borné pour éviter les halos. */
 function sharpen(node: any, k: number) {
@@ -116,8 +119,22 @@ export class Renderer {
   private buildPipeline() {
     const scenePass = pass(this.scene, this.camera);
     const withAO = this.quality !== 'low';
-    scenePass.setMRT(withAO ? mrt({ output, emissive, normal: normalView }) : mrt({ output, emissive }));
+    // `refl` : poids de réflexion en espace écran (Fresnel de l'eau, écrit par son mrtNode ; 0 ailleurs).
+    scenePass.setMRT(withAO ? mrt({ output, emissive, normal: normalView, refl: float(0) }) : mrt({ output, emissive }));
     let color: any = scenePass.getTextureNode('output');
+    if (withAO && SSR_PARAM !== '0' && (this.quality === 'high' || SSR_PARAM === '1')) {
+      // Reflets en espace écran sur le Rhône et la Saône : quais, ponts et façades se reflètent dans l'eau.
+      const reflW = scenePass.getTextureNode('refl').r;
+      const ssrPass = ssr(color, scenePass.getTextureNode('depth'), scenePass.getTextureNode('normal') as any,
+        { metalnessNode: reflW, roughnessNode: float(0.06), camera: this.camera });
+      ssrPass.resolutionScale = this.quality === 'high' ? 0.75 : 0.5;
+      ssrPass.maxDistance.value = 400;
+      ssrPass.thickness.value = 1.5;
+      ssrPass.quality.value = this.quality === 'high' ? 0.6 : 0.4;
+      const r = ssrPass.getTextureNode().sample(screenUV);
+      const hit = r.a.greaterThan(0.0001).select(float(1), float(0));
+      color = vec4(color.rgb.mul(float(1).sub(reflW.mul(hit).mul(0.85))).add(r.rgb), color.a);
+    }
     const glow = scenePass.getTextureNode('emissive');
     if (withAO) {
       // Occlusion ambiante (GTAO, demi-résolution) : pieds de façades, coins de rues, dessous des arbres et voitures.

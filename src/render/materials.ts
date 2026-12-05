@@ -2,7 +2,7 @@ import * as THREE from 'three/webgpu';
 import {
   abs, attribute, cameraViewMatrix, clamp, float, floor, fract, fwidth, hash, max, min, mix, mx_noise_float,
   normalize, normalWorld, positionWorld, positionLocal, cameraPosition, screenCoordinate, smoothstep, step, time, uniform, uv, vec2, vec3, vec4, vertexColor,
-  texture, cross, dot, pow, luminance, length,
+  texture, cross, dot, pow, luminance, length, mrt,
 } from 'three/tsl';
 import { tex } from './textures.ts';
 
@@ -356,6 +356,10 @@ export function createWaterMaterial(): THREE.MeshPhysicalNodeMaterial {
   m.metalness = 0;
   m.specularIntensity = 1;
   m.ior = 1.333;
+  // Poids des reflets en espace écran (Fresnel de Schlick, eau F0 ≈ 0,02), lu par le post-traitement.
+  const Vw = normalize(cameraPosition.sub(positionWorld));
+  const fresW = float(0.02).add(pow(float(1).sub(max(dot(Vw, nWorld), 0)), 5).mul(0.98));
+  m.mrtNode = mrt({ refl: fresW.mul(nearMask().select(float(1), float(0))) });
   // Mode photoréaliste : l'eau passe au-dessus de la surface photographiée du fleuve (reflets figés, bateaux
   // aplatis, scintillement de profondeur). Les quais et les ponts du maillage restent au-dessus.
   m.positionNode = positionLocal.add(vec3(0, hybrid.mul(0.6), 0));
