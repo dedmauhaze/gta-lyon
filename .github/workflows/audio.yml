@@ -1,11 +1,8 @@
 name: Sons (licences libres)
 
+# Manuel uniquement : build.mjs réécrit public/audio et effacerait les boucles moteur et les chocs
+# préparés localement (scripts/audio/engine.py). Ne pas relancer sans les y intégrer.
 on:
-  push:
-    paths:
-      - scripts/audio/**.mjs
-      - scripts/audio/sources.json
-      - .github/workflows/audio.yml
   workflow_dispatch:
 
 permissions:
