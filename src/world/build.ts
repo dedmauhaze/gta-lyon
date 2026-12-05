@@ -1188,7 +1188,19 @@ export class ColliderAcc {
 // Mobilier urbain (LOD proche) : lampadaires, potelets, feux tricolores, bancs.
 // ---------------------------------------------------------------------------
 
-export const PROP = { lamp: 0, bollard: 1, signal: 2, bench: 3, car: 4 } as const;
+export const PROP = { lamp: 0, bollard: 1, signal: 2, bench: 3, car: 4, bin: 5, rack: 6, hydrant: 7, shelter: 8 } as const;
+
+/** Boîte de collision orientée (yaw autour de Y), de h0 à h1 au-dessus de y. */
+function colliderBox(c: ColliderAcc, x: number, y: number, z: number, yaw: number, hx: number, hz: number, h0: number, h1: number) {
+  const co = Math.cos(yaw), sn = Math.sin(yaw);
+  const corner = (u: number, v: number, h: number) => [x + co * u + sn * v, y + h, z - sn * u + co * v];
+  const pts4 = [[-hx, -hz], [hx, -hz], [hx, hz], [-hx, hz]];
+  for (let e = 0; e < 4; e++) {
+    const [u0, v0] = pts4[e], [u1, v1] = pts4[(e + 1) % 4];
+    c.quad(corner(u0, v0, h0), corner(u1, v1, h0), corner(u1, v1, h1), corner(u0, v0, h1));
+  }
+  c.quad(corner(-hx, -hz, h1), corner(hx, -hz, h1), corner(hx, hz, h1), corner(-hx, hz, h1));
+}
 
 /** Grille grossière des emprises de bâtiments, pour ne rien poser dans un immeuble. */
 function buildingIndex(list: BuildingData[], cell = 16) {
@@ -1244,7 +1256,7 @@ function carriagewayIndex(roads: RoadData[], cell = 10) {
 
 /** Instances [x, y, z, cap, type] × n. */
 export function buildProps(roads: RoadData[], buildings: BuildingData[], g: HeightGrid, collider: ColliderAcc | null = null,
-  bounds?: { minX: number; maxX: number; minZ: number; maxZ: number }): Float32Array {
+  bounds?: { minX: number; maxX: number; minZ: number; maxZ: number }, shelters: number[] = []): Float32Array {
   const out: number[] = [];
   const inBuilding = buildingIndex(buildings);
   const onRoad = carriagewayIndex(roads);
@@ -1297,7 +1309,7 @@ export function buildProps(roads: RoadData[], buildings: BuildingData[], g: Heig
     const lampStep = r.c <= ROAD_CLASS.secondary ? 24 : 30;
     const rnd = (k: number) => hash01(ri * 7919 + k * 104729);
     const bollards = r.c >= ROAD_CLASS.tertiary && rnd(1) < 0.45;
-    let dist = rnd(2) * lampStep, next = dist, nextBench = 18 + rnd(3) * 30, nextBol = 3;
+    let dist = rnd(2) * lampStep, next = dist, nextBench = 18 + rnd(3) * 30, nextBol = 3, nextKit = 10 + rnd(4) * 30;
     for (let k = 2; k < p.length; k += 2) {
       const ax = p[k - 2], az = p[k - 1], bx = p[k], bz = p[k + 1];
       const len = Math.hypot(bx - ax, bz - az);
@@ -1315,6 +1327,16 @@ export function buildProps(roads: RoadData[], buildings: BuildingData[], g: Heig
         const side = rnd(nextBench) < 0.5 ? 1 : -1;
         if (r.c <= ROAD_CLASS.tertiary) put(x + nx * o * side, z + nz * o * side, yaw + (side > 0 ? Math.PI / 2 : -Math.PI / 2), PROP.bench);
         nextBench += 45 + rnd(nextBench + 1) * 40;
+      }
+      // Corbeilles, arceaux vélo et bornes incendie (kit CC0), en bord de trottoir.
+      while (nextKit <= dist + len) {
+        const t = nextKit - dist, x = ax + tx * t, z = az + tz * t;
+        const side = rnd(nextKit + 5) < 0.5 ? 1 : -1, face = yaw + (side > 0 ? Math.PI / 2 : -Math.PI / 2);
+        const pick = rnd(nextKit + 9);
+        if (pick < 0.5) put(x + nx * (r.w / 2 + 0.7) * side, z + nz * (r.w / 2 + 0.7) * side, face, PROP.bin);
+        else if (pick < 0.72) put(x + nx * (r.w / 2 + 0.8) * side, z + nz * (r.w / 2 + 0.8) * side, face, PROP.hydrant);
+        else if (r.c >= ROAD_CLASS.secondary) put(x + nx * (r.w / 2 + 1.1) * side, z + nz * (r.w / 2 + 1.1) * side, face + Math.PI / 2, PROP.rack);
+        nextKit += 35 + rnd(nextKit + 3) * 45;
       }
       if (bollards) {
         while (nextBol <= dist + len) {
@@ -1381,5 +1403,27 @@ export function buildProps(roads: RoadData[], buildings: BuildingData[], g: Heig
       }
     }
   });
+  // Abris voyageurs aux positions réelles (Métropole de Lyon) : parallèles à la voie la plus proche, ouverts vers elle.
+  for (let k = 0; k < shelters.length; k += 2) {
+    const sx = shelters[k], sz = shelters[k + 1];
+    let best = 20, bx = 0, bz = 0, btx = 0, btz = 0, bw = 0;
+    for (const r of roads) {
+      if (r.b || r.c > ROAD_CLASS.service) continue;
+      for (let m = 2; m < r.pts.length; m += 2) {
+        const ax = r.pts[m - 2], az = r.pts[m - 1], dx = r.pts[m] - ax, dz = r.pts[m + 1] - az, l2 = dx * dx + dz * dz || 1;
+        const t = Math.min(1, Math.max(0, ((sx - ax) * dx + (sz - az) * dz) / l2));
+        const d = Math.hypot(sx - ax - dx * t, sz - az - dz * t);
+        if (d < best) { const l = Math.sqrt(l2); best = d; bx = ax + dx * t; bz = az + dz * t; btx = dx / l; btz = dz / l; bw = r.w; }
+      }
+    }
+    if (best >= 20) continue;
+    let nx = -btz, nz = btx;
+    if ((sx - bx) * nx + (sz - bz) * nz < 0) { nx = -nx; nz = -nz; }
+    const off = bw / 2 + 1.6;
+    const x = bx + nx * off, z = bz + nz * off, yaw = Math.atan2(-nx, -nz);
+    const before = out.length;
+    put(x, z, yaw, PROP.shelter);
+    if (collider && out.length > before) colliderBox(collider, x, out[out.length - 4], z, yaw, 2.3, 0.7, 0, 2.6);
+  }
   return new Float32Array(out);
 }

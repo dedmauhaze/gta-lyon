@@ -76,6 +76,18 @@ function thin(t: number[], near: boolean): number[] {
   return out;
 }
 
+/** Abris voyageurs (Métropole de Lyon) : [x, z] × n en coordonnées locales, chargés une fois. */
+let shelterList: Promise<number[]> | null = null;
+function shelters(): Promise<number[]> {
+  shelterList ??= fetch('/data/abris.json').then((r) => (r.ok ? r.json() : [])).catch(() => []);
+  return shelterList;
+}
+function sheltersIn(all: number[], b: { minX: number; maxX: number; minZ: number; maxZ: number }): number[] {
+  const out: number[] = [];
+  for (let k = 0; k < all.length; k += 2) if (all[k] >= b.minX && all[k] < b.maxX && all[k + 1] >= b.minZ && all[k + 1] < b.maxZ) out.push(all[k], all[k + 1]);
+  return out;
+}
+
 async function build(i: number, j: number, lod: 'near' | 'far'): Promise<BuiltTile> {
   const key = tileKey(i, j);
   const b = tileBounds(i, j);
@@ -134,7 +146,7 @@ async function build(i: number, j: number, lod: 'near' | 'far'): Promise<BuiltTi
     water: buildWater(water),
     trees: buildTrees(data.trees, grid, thin(plantGreen(data.green ?? [], data.roads, data.buildings, data.trees,
       waterTester(water.map((w) => w.ring)), b.minX, b.minZ, b.maxX - b.minX, data.green?.length ? canopyFrom(ortho, b.minX, b.minZ, b.maxX - b.minX) : null), near), data.roads),
-    props: near ? buildProps(data.roads, data.buildings, grid, collider, b) : new Float32Array(0),
+    props: near ? buildProps(data.roads, data.buildings, grid, collider, b, sheltersIn(await shelters(), b)) : new Float32Array(0),
     collider: collider ? collider.toArrays() : null,
     ortho,
     waterMask: mask,
