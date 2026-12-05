@@ -22,12 +22,27 @@ page.on('pageerror', (e) => log.push(`[pageerror] ${e.message}`));
 const info = () => page.evaluate(() => document.getElementById('info')?.textContent + ' | ' + document.getElementById('loading-text')?.textContent);
 const shot = async (name) => {
   let jpg;
+  // Boucle de rendu gelée le temps de la capture : en rendu logiciel, le compositeur n'arrive sinon pas toujours
+  // à produire l'image dans le délai (captures manquantes).
+  await page.evaluate(() => {
+    const w = window;
+    w.__raf = w.__raf || w.requestAnimationFrame;
+    w.requestAnimationFrame = (cb) => { w.__pendingRaf = cb; return 0; };
+  });
+  await page.waitForTimeout(400);
   try {
     jpg = await page.screenshot({ path: `shots/${name}.jpg`, type: 'jpeg', quality: 72, timeout: 120_000 });
   } catch (err) {
     log.push(`[shot-echec] ${name} : ${err.message.split('\n')[0]}`);
-    return;
+  } finally {
+    await page.evaluate(() => {
+      const w = window;
+      w.requestAnimationFrame = w.__raf;
+      const cb = w.__pendingRaf; w.__pendingRaf = null;
+      if (cb) w.requestAnimationFrame(cb);
+    });
   }
+  if (!jpg) return;
   log.push(`[shot] ${name} :: ${(await info()).replace(/\n/g, ' / ')}`);
   // Copie dans le journal (les artefacts ne sont pas toujours téléchargeables).
   if (process.env.SHOTS_IN_LOG) console.log(`@@SHOT ${name} ${jpg.toString('base64')}`);
