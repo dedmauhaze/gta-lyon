@@ -109,7 +109,8 @@ export class Renderer {
       this.csm = new CSMShadowNode(this.sun, { cascades: 3, maxFar: 450, mode: 'practical', lightMargin: 160 });
       this.csm.fade = true;
     }
-    (this.sun.shadow as unknown as { shadowNode: unknown }).shadowNode = csm ? this.csm : null;
+    // `undefined` (pas `null`) : Three.js n'utilise l'ombre standard que si la propriété est absente.
+    (this.sun.shadow as unknown as { shadowNode?: unknown }).shadowNode = csm ? this.csm! : undefined;
     const cam = this.sun.shadow.camera;
     cam.left = cam.bottom = -SHADOW_RANGE;
     cam.right = cam.top = SHADOW_RANGE;
