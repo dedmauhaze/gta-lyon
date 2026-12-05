@@ -1,10 +1,10 @@
 """Voitures PNJ depuis Sketchfab (licences CC BY / CC0 uniquement, vérifiées via l'API).
 
   python scripts/sketchfab.py search <dossier>          liste des candidats + vignettes (sans jeton)
-  python scripts/sketchfab.py fetch <dossier> uid...    télécharge le glTF de chaque modèle (SKETCHFAB_TOKEN requis)
-Les modèles téléchargés sont décrits dans <dossier>/models.json (titre, auteur, licence, lien) pour les crédits.
+  python scripts/sketchfab.py fetch <dossier> scripts/sketchfab-cars.txt
+      télécharge (SKETCHFAB_TOKEN requis), convertit (bpy) vers public/models/traffic/ + models.json (crédits)
 """
-import json, os, sys, urllib.request, urllib.parse, zipfile, io
+import json, os, subprocess, sys, urllib.request, urllib.parse, zipfile, io
 
 API = 'https://api.sketchfab.com/v3'
 OK_LICENSES = {'by', 'cc0'}
@@ -53,25 +53,38 @@ def sheets(out, n, per=48, cols=8, w=240, h=135):
             d.rectangle((x, y, x + 34, y + 16), fill='black'); d.text((x + 3, y + 2), str(i), fill='yellow')
         sheet.save(os.path.join(out, f'sheet{s // per}.jpg'), quality=80)
 
-def fetch(out, uids):
+def fetch(raw, listfile, dst='public/models/traffic'):
+    """Télécharge et convertit chaque modèle de la liste ; écrit le manifeste <dst>/models.json (crédits)."""
     token = os.environ.get('SKETCHFAB_TOKEN')
     if not token:
         print('::warning::secret SKETCHFAB_TOKEN absent : ajoutez-le dans Settings → Secrets and variables → Actions'); return
-    os.makedirs(out, exist_ok=True)
-    meta = []
-    for uid in uids:
-        m = json.loads(get(f'{API}/models/{uid}'))
-        L = m.get('license') or {}; lic = L.get('slug') or ('by' if L.get('label', '').startswith('CC Attribution') and 'NC' not in L.get('label', '') and 'ND' not in L.get('label', '') and 'SA' not in L.get('label', '') else L.get('label'))
-        if lic not in OK_LICENSES or not m.get('isDownloadable'):
-            print(f'{uid} ignoré : licence {lic}, téléchargeable {m.get("isDownloadable")}'); continue
-        d = json.loads(get(f'{API}/models/{uid}/download', token))
-        zipfile.ZipFile(io.BytesIO(get(d['gltf']['url']))).extractall(os.path.join(out, uid))
-        meta.append({'uid': uid, 'name': m['name'], 'user': m['user']['displayName'] or m['user']['username'],
-                     'profile': m['user']['profileUrl'], 'url': m['viewerUrl'], 'license': lic,
-                     'licenseLabel': m['license'].get('label')})
-        print(f"{uid} OK : {m['name']} par {meta[-1]['user']} ({lic})")
-    json.dump(meta, open(os.path.join(out, 'models.json'), 'w'), indent=1, ensure_ascii=False)
+    os.makedirs(dst, exist_ok=True)
+    meta, failed = [], []
+    for line in open(listfile):
+        line = line.split('#')[0].split()
+        if not line: continue
+        uid, length, rot, name = line[0], float(line[1]), float(line[2]), line[3]
+        try:
+            m = json.loads(get(f'{API}/models/{uid}'))
+            L = m.get('license') or {}
+            lic = L.get('slug') or L.get('label')
+            if lic not in OK_LICENSES or not m.get('isDownloadable'):
+                print(f'::warning::{uid} ignoré : licence {lic}, téléchargeable {m.get("isDownloadable")}'); continue
+            d = json.loads(get(f'{API}/models/{uid}/download', token))
+            zipfile.ZipFile(io.BytesIO(get(d['gltf']['url']))).extractall(os.path.join(raw, uid))
+            print(f'::group::{name} — {m["name"]}')
+            r = subprocess.run([sys.executable, os.path.join(os.path.dirname(__file__), 'sketchfab_car.py'),
+                                os.path.join(raw, uid), os.path.join(dst, name + '.glb'), str(length), str(rot)])
+            print('::endgroup::')
+            if r.returncode: raise RuntimeError('conversion')
+            meta.append({'file': name + '.glb', 'name': m['name'], 'author': m['user']['displayName'] or m['user']['username'],
+                         'profile': m['user']['profileUrl'], 'url': m['viewerUrl'], 'license': lic,
+                         'licenseLabel': L.get('label'), 'length': length})
+        except Exception as e:
+            failed.append(name); print(f'::error::{name} ({uid}) : {e}')
+    json.dump(meta, open(os.path.join(dst, 'models.json'), 'w'), indent=1, ensure_ascii=False)
+    if failed: print('Échecs :', failed)
 
 if __name__ == '__main__':
     cmd, out, *rest = sys.argv[1:]
-    search(out) if cmd == 'search' else fetch(out, rest)
+    search(out) if cmd == 'search' else fetch(out, rest[0])

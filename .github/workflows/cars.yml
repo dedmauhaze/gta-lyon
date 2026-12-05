@@ -13,9 +13,6 @@ on:
         description: search (candidats) ou fetch (téléchargement + conversion)
         default: search
         required: true
-      uids:
-        description: UID Sketchfab séparés par des espaces (mode fetch)
-        default: ''
 
 permissions:
   contents: write
@@ -29,9 +26,9 @@ jobs:
       - name: Mode
         id: m
         run: |
-          U="${{ inputs.uids }}"; [ -z "$U" ] && U="$(grep -v '^#' scripts/sketchfab-cars.txt 2>/dev/null | awk '{print $1}' | tr '\n' ' ')"
+          U="$(grep -v '^#' scripts/sketchfab-cars.txt 2>/dev/null | awk '{print $1}' | tr '\n' ' ')"
           M="${{ inputs.mode }}"; [ -z "$M" ] && { [ -n "${U// /}" ] && M=fetch || M=search; }
-          echo "mode=$M" >> "$GITHUB_OUTPUT"; echo "uids=$U" >> "$GITHUB_OUTPUT"
+          echo "mode=$M" >> "$GITHUB_OUTPUT"
       - uses: actions/setup-python@v5
         with:
           python-version: '3.13'
@@ -46,14 +43,15 @@ jobs:
           git add scripts/sketchfab-candidates
           git diff --cached --quiet || git commit -m "Candidats Sketchfab (planches contact, temporaire)"
           git pull --rebase origin "${GITHUB_REF_NAME}" && git push origin HEAD:"${GITHUB_REF_NAME}"
-      - name: Téléchargement
+      - name: Téléchargement et conversion
         if: steps.m.outputs.mode == 'fetch'
         env:
           SKETCHFAB_TOKEN: ${{ secrets.SKETCHFAB_TOKEN }}
-        run: python scripts/sketchfab.py fetch /tmp/sf ${{ steps.m.outputs.uids }}
-      - uses: actions/upload-artifact@v4
-        if: steps.m.outputs.mode == 'fetch'
-        with:
-          name: sketchfab-raw
-          path: /tmp/sf
-          retention-days: 3
+        run: |
+          pip install bpy
+          python scripts/sketchfab.py fetch /tmp/sf scripts/sketchfab-cars.txt
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add public/models/traffic 2>/dev/null || true
+          git diff --cached --quiet || git commit -m "Voitures PNJ Sketchfab converties (CC BY, crédits dans models.json)"
+          git pull --rebase origin "${GITHUB_REF_NAME}" && git push origin HEAD:"${GITHUB_REF_NAME}"

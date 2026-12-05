@@ -1,9 +1,9 @@
-# UID Sketchfab des voitures PNJ (une par ligne, commentaire après l’UID). Vide = recherche de candidats.
-25c6874d173a4f6ca63e150bbd505686  # citadine — Compact '07 - Low poly model | DanielZhabotinsky | by
-055ff8a21b8d4d279debca089e2fafcd  # compacte — Ace '11 - Low Poly model | DanielZhabotinsky | by
-22abe5284d4c4b55920b8462eb24a8c1  # compacte 2 — Sigil '07 - Low poly model | DanielZhabotinsky | by
-7fd6e15785fa4aa9bfd6e31eb7c97ba6  # berline — Kiri '10 - Low poly model | DanielZhabotinsky | by
-2866efdfa943484391ef8313768e074d  # SUV — Urban '10 - Low poly model | DanielZhabotinsky | by
-c14f271c9d414b8e8d25e7cec3bb44f5  # break — Generic USA/EU Station wagon | anserkon | by
-0b2f1ad95a79419f9a092420024d329c  # fourgon — European Delivery Van | evan.hiltz | by
-3be03b6a43aa41898c9ca806b8787052  # camion porteur — LCT 3000 '07- Low poly model | DanielZhabotinsky | by
+# UID Sketchfab des voitures PNJ (une par ligne : UID longueur_m rotation_° nom # commentaire). Vide = recherche de candidats.
+25c6874d173a4f6ca63e150bbd505686 2.7 0 citadine  # citadine — Compact '07 - Low poly model | DanielZhabotinsky | by
+055ff8a21b8d4d279debca089e2fafcd 4.1 0 compacte  # compacte — Ace '11 - Low Poly model | DanielZhabotinsky | by
+22abe5284d4c4b55920b8462eb24a8c1 4.2 0 compacte2  # compacte 2 — Sigil '07 - Low poly model | DanielZhabotinsky | by
+7fd6e15785fa4aa9bfd6e31eb7c97ba6 4.6 0 berline  # berline — Kiri '10 - Low poly model | DanielZhabotinsky | by
+2866efdfa943484391ef8313768e074d 4.4 0 suv  # SUV — Urban '10 - Low poly model | DanielZhabotinsky | by
+c14f271c9d414b8e8d25e7cec3bb44f5 4.7 0 break  # break — Generic USA/EU Station wagon | anserkon | by
+0b2f1ad95a79419f9a092420024d329c 5.2 0 fourgon  # fourgon — European Delivery Van | evan.hiltz | by
+3be03b6a43aa41898c9ca806b8787052 6.5 0 porteur  # camion porteur — LCT 3000 '07- Low poly model | DanielZhabotinsky | by
