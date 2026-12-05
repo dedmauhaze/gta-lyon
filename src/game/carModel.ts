@@ -45,6 +45,7 @@ export async function loadCarModel(url: string, wheels: [number, number, number]
   let brakeMat: THREE.MeshStandardMaterial | null = null;
   let headMat: THREE.MeshStandardMaterial | null = null;
   const seen = new Set<THREE.Material>();
+  const reflective: THREE.MeshStandardMaterial[] = [];
   model.traverse((o) => {
     const m = o as THREE.Mesh;
     if (!m.isMesh) return;
@@ -73,9 +74,10 @@ export async function loadCarModel(url: string, wheels: [number, number, number]
         if (paint !== undefined) mat.color.set(paint);
         mat.clearcoat = 1;
         mat.clearcoatRoughness = 0.04;
-        mat.roughness = 0.32;
-        mat.metalness = 0.6;
+        mat.roughness = 0.38;
+        mat.metalness = 0.45;
       }
+      if (/^Paint|Glass|Mirror|Rim|Hardware|Panel/.test(mat.name) || mat.name === 'Glass') reflective.push(mat);
       if (mat.name === 'Brakelight') brakeMat = mat;
       if (mat.name === 'Headlight') headMat = mat;
       mat.needsUpdate = true;
@@ -122,5 +124,9 @@ export async function loadCarModel(url: string, wheels: [number, number, number]
   root.add(headLight, headLight.target);
 
   if (!brakeMat || !headMat) throw new Error('matériaux de feux absents');
-  return { root, wheels: pivots, spinners, brakeMat: brakeMat as never, headMat: headMat as never, headLight };
+  /** Reflets à pleine intensité (l'environnement global est atténué pour l'éclairage ambiant de la ville). */
+  const setEnv = (t: THREE.Texture, intensity: number) => {
+    for (const m of reflective) { m.envMap = t; m.envMapIntensity = intensity; m.needsUpdate = true; }
+  };
+  return { root, wheels: pivots, spinners, brakeMat: brakeMat as never, headMat: headMat as never, headLight, setEnv };
 }

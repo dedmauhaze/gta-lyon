@@ -73,6 +73,7 @@ export class Renderer {
     this.envSky.rayleigh.value = 1.6;
     this.envSky.cloudCoverage.value = 0.35;
     this.envScene.add(this.envSky);
+    this.buildEnvCity();
     this.pmrem = new THREE.PMREMGenerator(this.renderer);
 
     this.sun.castShadow = true;
@@ -190,12 +191,54 @@ export class Renderer {
     if (Math.abs(this.hour - this.lastEnvHour) > 0.25) this.updateEnvironment();
   }
 
+  /** Matériaux très réfléchissants (carrosserie, vitres) : environnement à pleine intensité. */
+  readonly envListeners: ((t: THREE.Texture) => void)[] = [];
+  private envCity: { ground: THREE.MeshBasicMaterial; walls: THREE.MeshBasicMaterial; lit: THREE.MeshBasicMaterial } | null = null;
+
+  /**
+   * Horizon urbain simplifié pour les reflets : sol, rangées d'immeubles et façades éclairées par le soleil.
+   * Sans lui, carrosseries et vitres ne reflètent que le ciel (rendu « plastique »).
+   */
+  private buildEnvCity() {
+    const ground = new THREE.MeshBasicMaterial({ color: 0x3a3835, side: THREE.DoubleSide, fog: false });
+    const walls = new THREE.MeshBasicMaterial({ color: 0x8a7a68, fog: false });
+    const lit = new THREE.MeshBasicMaterial({ color: 0xd8b890, fog: false });
+    const disc = new THREE.Mesh(new THREE.CircleGeometry(90, 32), ground);
+    disc.rotation.x = -Math.PI / 2;
+    disc.position.y = -2;
+    this.envScene.add(disc);
+    const box = new THREE.BoxGeometry(1, 1, 1);
+    let seed = 7;
+    const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+    for (let k = 0; k < 64; k++) {
+      const a = (k / 64) * Math.PI * 2 + rnd() * 0.05;
+      const r = 30 + rnd() * 25;
+      const h = 8 + rnd() * 18;
+      // Façades tournées vers le soleil couchant (ouest) plus claires.
+      const m = new THREE.Mesh(box, Math.cos(a) < -0.2 ? lit : walls);
+      m.scale.set(14 + rnd() * 10, h, 10);
+      m.position.set(Math.cos(a) * r, h / 2 - 2, Math.sin(a) * r);
+      m.rotation.y = -a;
+      this.envScene.add(m);
+    }
+    this.envCity = { ground, walls, lit };
+  }
+
   private updateEnvironment() {
     this.lastEnvHour = this.hour;
+    if (this.envCity) {
+      const day = THREE.MathUtils.smoothstep(this.sunDir.y, -0.08, 0.12);
+      const golden = 1 - THREE.MathUtils.smoothstep(this.sunDir.y, 0.08, 0.45);
+      const k = 0.06 + 0.94 * day;
+      this.envCity.ground.color.setRGB(0.22, 0.21, 0.2).multiplyScalar(k);
+      this.envCity.walls.color.setRGB(0.42, 0.38, 0.34).multiplyScalar(k);
+      this.envCity.lit.color.setRGB(0.95, 0.78, 0.58).lerp(new THREE.Color(1.3, 0.8, 0.5), golden).multiplyScalar(k * 1.3);
+    }
     const target = this.pmrem.fromScene(this.envScene, 0.02);
     this.envTarget?.dispose();
     this.envTarget = target;
     this.scene.environment = target.texture;
+    for (const f of this.envListeners) f(target.texture);
     this.scene.environmentIntensity = 0.05 + 0.3 * Math.max(0, Math.min(1, this.sunDir.y * 4 + 0.3));
   }
 

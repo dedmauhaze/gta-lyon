@@ -25,6 +25,8 @@ export interface CarVisual {
   brakeMat: THREE.MeshStandardNodeMaterial;
   headMat: THREE.MeshStandardNodeMaterial;
   headLight: THREE.SpotLight;
+  /** Environnement de reflets dédié (modèle détaillé). */
+  setEnv?: (t: THREE.Texture, intensity: number) => void;
 }
 
 /** Modèle de berline procédural (aucun asset externe). */
@@ -245,7 +247,7 @@ export class Car {
   /** Remplace le modèle procédural par le modèle détaillé dès qu'il est chargé (repli silencieux sinon). */
   async loadModel(url: string, scene: THREE.Scene) {
     try {
-      const v = await loadCarModel(url, WHEELS, -RIDE);
+      const v = await loadCarModel(url, WHEELS, -RIDE, 0x6e0b0e);
       scene.remove(this.visual.root);
       this.visual = v;
       scene.add(v.root);

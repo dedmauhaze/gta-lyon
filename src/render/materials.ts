@@ -176,7 +176,18 @@ export function createBuildingMaterial(): THREE.MeshStandardNodeMaterial {
   // Toits : bruit + lignes de tuiles / zinc sur les pans.
   const roofNoise = mx_noise_float(positionWorld.mul(0.35)).mul(0.08).add(1);
   const roofLines = step(0.5, face.sub(1)).mul(smoothstep(0.0, 0.12, fract(positionWorld.y.mul(3.0))).mul(0.12).add(0.88));
-  const roofColor = base.rgb.mul(roofNoise).mul(mix(float(1), roofLines, step(1.5, face)));
+  // Pans de toit : tuiles canal (texture CC0 projetée dans le plan du pan), teintées par la couleur du toit
+  // (terre cuite ou ardoise/zinc) ; mousse et salissures à grande échelle.
+  const Nr = normalWorld;
+  const Tr = normalize(cross(vec3(0, 1, 0), Nr).add(vec3(1e-4, 0, 0)));
+  const Br = cross(Nr, Tr);
+  const roofUV = vec2(dot(positionWorld, Tr), dot(positionWorld, Br)).div(2.2);
+  const roofT = texture(tex('roof', 'color'), roofUV).rgb;
+  const roofVar = roofT.div(max(luminance(roofT), 0.05)).mul(luminance(roofT).div(0.45)).clamp(0, 2);
+  const slope = step(1.5, face).mul(step(face, 2.5));
+  const roofDirt = mx_noise_float(positionWorld.mul(0.08)).mul(0.5).add(0.5);
+  const roofColor = base.rgb.mul(roofNoise).mul(mix(float(1), mix(roofLines, roofVar, 0.85), slope))
+    .mul(mix(float(1), roofDirt.mul(0.35).add(0.72), slope));
   const isRoof = step(0.5, face).mul(float(1).sub(step(2.5, face)));
   // Modénature : pierre claire (teinte du mur éclaircie), grain du matériau et salissures.
   const ornColor = base.rgb.mul(mix(float(1), texVar, float(0.6))).mul(float(1).add(grime.mul(0.7)));
@@ -199,7 +210,9 @@ export function createBuildingMaterial(): THREE.MeshStandardNodeMaterial {
   const N = normalWorld;
   const T = normalize(cross(vec3(0, 1, 0), N).add(vec3(1e-4, 0, 0)));
   const bumped = normalize(T.mul(nT.x).add(vec3(0, 1, 0).mul(nT.y)).add(N.mul(nT.z)));
-  const nWorld = normalize(mix(N, bumped, isWallN.mul(0.9)));
+  const nR = texture(tex('roof', 'normal'), roofUV).xyz.mul(2).sub(1);
+  const roofBump = normalize(Tr.mul(nR.x).add(Br.mul(nR.y)).add(Nr.mul(nR.z)));
+  const nWorld = normalize(mix(mix(N, bumped, isWallN.mul(0.9)), roofBump, slope));
   m.normalNode = normalize(cameraViewMatrix.mul(vec4(nWorld, 0)).xyz);
   m.maskNode = nearMask().and(railKeep.mul(isRail).add(float(1).sub(isRail)).greaterThan(0.5));
   m.metalnessNode = float(0);
@@ -242,7 +255,10 @@ export function createRoadMaterial(): THREE.MeshStandardNodeMaterial {
   const tPraw = texture(tex('paving', 'color'), uvP).rgb;
   // Dalles lyonnaises : gris clair, peu saturé (la texture source est beige).
   const tP = mix(tPraw, vec3(luminance(tPraw)), 0.7).mul(vec3(0.97, 0.97, 0.95));
-  const tC = texture(tex('cobble', 'color'), uvC).rgb;
+  // Faces verticales (murs de quai, flancs et parapets de ponts) : pierre de taille appareillée.
+  const vertical = float(1).sub(step(0.5, abs(normalWorld.y)));
+  const uvV = vertUV.div(2.4);
+  const tC = mix(texture(tex('cobble', 'color'), uvC).rgb, texture(tex('ashlar', 'color'), uvV).rgb, vertical);
   const asphalt = tA.mul(0.75).mul(n1.mul(0.3).add(0.85)).mul(n2.mul(0.1).add(0.95));
 
   // Marquages.
@@ -278,7 +294,10 @@ export function createRoadMaterial(): THREE.MeshStandardNodeMaterial {
     .add(texture(tex('cobble', 'normal'), uvC).rgb.mul(isStone)).mul(2).sub(1);
   const flat = paint.add(wet.mul(0.6)).min(1);
   const nGround = normalize(mix(vec3(nT.x, nT.z, nT.y.negate()), vec3(0, 1, 0), flat));
-  const nWorld = mix(normalWorld, nGround, step(0.5, normalWorld.y));
+  const nA = texture(tex('ashlar', 'normal'), uvV).rgb.mul(2).sub(1);
+  const Tv = normalize(cross(vec3(0, 1, 0), normalWorld).add(vec3(1e-4, 0, 0)));
+  const nWall = normalize(Tv.mul(nA.x).add(vec3(0, 1, 0).mul(nA.y)).add(normalWorld.mul(nA.z)));
+  const nWorld = mix(mix(normalWorld, nWall, vertical.mul(isStone)), nGround, step(0.5, normalWorld.y));
   m.normalNode = normalize(cameraViewMatrix.mul(vec4(nWorld, 0)).xyz);
   m.metalnessNode = float(0);
   m.maskNode = nearMask();

@@ -74,7 +74,9 @@ async function main() {
 
   const input = new Input();
   const car = new Car(world, RAPIER, r.scene);
-  void car.loadModel("/models/car.glb", r.scene);
+  const carEnv = (t: THREE.Texture) => car.visual.setEnv?.(t, 0.12 + 0.9 * Math.max(0, Math.min(1, r.sunDir.y * 4 + 0.3)));
+  r.envListeners.push(carEnv);
+  void car.loadModel('/models/car.glb', r.scene).then(() => { if (r.scene.environment) carEnv(r.scene.environment); });
   car.place(START.x, 200, START.z, 0);
   car.setFrozen(true);
   const cam = new ChaseCamera(r.camera, canvas, world, RAPIER);

@@ -5,6 +5,11 @@ set -euo pipefail
 OUT=public/textures
 mkdir -p "$OUT"
 TMP=$(mktemp -d)
+# Résolution : 2K pour les surfaces vues de près en permanence (chaussée, trottoirs, façades), 1K ailleurs.
+# Un changement de VERSION force le retéléchargement de tout.
+VERSION=2
+if [ "$(cat "$OUT/.version" 2>/dev/null)" != "$VERSION" ]; then rm -f "$OUT"/*.jpg; fi
+declare -A HI=([asphalt]=1 [paving]=1 [plaster]=1 [cobble]=1 [stone]=1 [roof]=1 [ashlar]=1)
 # nom local : identifiant ambientCG
 declare -A MATS=(
   [plaster]=Plaster003
@@ -16,6 +21,8 @@ declare -A MATS=(
   [leaves]=q:LeafSet
   [bark]=q:Bark
   [grass]=q:Grass
+  [roof]=q:RoofingTiles
+  [ashlar]=q:StoneBricks
 )
 for name in "${!MATS[@]}"; do
   id=${MATS[$name]}
@@ -28,15 +35,17 @@ for name in "${!MATS[@]}"; do
       | python3 -c 'import sys,json;a=json.load(sys.stdin).get("foundAssets",[]);print(a[0]["assetId"] if a else "")' || true)
     [ -n "$id" ] || { echo "introuvable : $q (repli neutre)"; continue; }
   fi
-  curl -sSfL -o "$TMP/$id.zip" "https://ambientcg.com/get?file=${id}_1K-JPG.zip" && unzip -oq "$TMP/$id.zip" -d "$TMP/$id" \
+  res=1K; px=1024; [ -n "${HI[$name]:-}" ] && { res=2K; px=2048; }
+  curl -sSfL -o "$TMP/$id.zip" "https://ambientcg.com/get?file=${id}_${res}-JPG.zip" && unzip -oq "$TMP/$id.zip" -d "$TMP/$id" \
     || { echo "échec du téléchargement : $id (repli neutre)"; continue; }
   for map in Color NormalGL Roughness Opacity; do
     src=$(ls "$TMP/$id"/*_"$map".jpg "$TMP/$id"/*/*_"$map".jpg 2>/dev/null | head -1 || true)
     [ -n "$src" ] || { [ "$map" = Opacity ] || echo "manquant : $id $map"; continue; }
     dst="$OUT/${name}_$(echo "$map" | tr 'A-Z' 'a-z' | sed 's/normalgl/normal/').jpg"
-    convert "$src" -resize 1024x1024\> -strip -quality 84 "$dst"
+    convert "$src" -resize ${px}x${px}\> -strip -quality 82 "$dst"
   done
   echo "$name ← $id"
 done
+echo "$VERSION" > "$OUT/.version"
 ls -la "$OUT"
 du -sh "$OUT"
