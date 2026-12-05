@@ -5,6 +5,7 @@ on:
   push:
     paths:
       - scripts/sketchfab.py
+      - scripts/sketchfab_car.py
       - scripts/sketchfab-cars.txt
       - .github/workflows/cars.yml
   workflow_dispatch:
