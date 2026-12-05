@@ -86,7 +86,7 @@ async function build(i: number, j: number, lod: 'near' | 'far'): Promise<BuiltTi
     rails,
     water: buildWater(water),
     trees: buildTrees(data.trees, grid),
-    props: near ? buildProps(data.roads, data.buildings, grid) : new Float32Array(0),
+    props: near ? buildProps(data.roads, data.buildings, grid, collider) : new Float32Array(0),
     collider: collider ? collider.toArrays() : null,
     ortho,
     waterMask: mask,

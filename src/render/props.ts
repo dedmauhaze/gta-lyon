@@ -75,9 +75,93 @@ function bench(): THREE.BufferGeometry {
   return assemble(parts);
 }
 
-export function createPropGeometries(): THREE.BufferGeometry[] {
-  return [lamp(), bollard(), signal(), bench()];
+/** Surface lissée par sections (anneaux fermés de même taille). */
+function loft(rings: number[][][]): THREE.BufferGeometry {
+  const pos: number[] = [], idx: number[] = [];
+  const m = rings[0].length;
+  for (const r of rings) for (const q of r) pos.push(q[0], q[1], q[2]);
+  for (let i = 0; i < rings.length - 1; i++) for (let j = 0; j < m; j++) {
+    const a = i * m + j, b = i * m + ((j + 1) % m), c = (i + 1) * m + j, d = (i + 1) * m + ((j + 1) % m);
+    idx.push(a, c, b, b, c, d);
+  }
+  // Bouchons avant/arrière (éventail).
+  for (const [i, flip] of [[0, true], [rings.length - 1, false]] as [number, boolean][]) {
+    const base = pos.length / 3;
+    let cx = 0, cy = 0, cz = 0;
+    for (const q of rings[i]) { cx += q[0] / m; cy += q[1] / m; cz += q[2] / m; }
+    pos.push(cx, cy, cz);
+    for (let j = 0; j < m; j++) {
+      const a = i * m + j, b = i * m + ((j + 1) % m);
+      if (flip) idx.push(base, a, b); else idx.push(base, b, a);
+    }
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.setIndex(idx);
+  g.computeVertexNormals();
+  return g;
 }
+
+/**
+ * Voiture en stationnement (≈ 700 triangles) : carrosserie teintée par instance (blanc ici), vitrage sombre,
+ * roues, feux. Repère : avant vers +z, sol à y = 0.
+ */
+function parkedCar(): THREE.BufferGeometry {
+  const PAINT = [1, 1, 1], GLASS = [0.05, 0.06, 0.07], TYRE = [0.035, 0.035, 0.035];
+  const N = 22, M = 12, WZ = [1.32, -1.3];
+  const rings: number[][][] = [];
+  for (let i = 0; i <= N; i++) {
+    const t = i / N, z = -2.1 + t * 4.2;
+    const endR = Math.sin(Math.min(1, Math.min(t, 1 - t) * 8) * Math.PI / 2); // arrondi aux extrémités
+    const hw = 0.86 * (0.84 + 0.16 * endR) * (1 - 0.04 * Math.pow(2 * t - 1, 2));
+    // Capot plongeant à l'avant, malle à l'arrière.
+    const top = z > 0.8 ? 0.94 - 0.2 * Math.pow((z - 0.8) / 1.3, 1.6) : z < -1.45 ? 0.98 - 0.12 * Math.pow((-1.45 - z) / 0.65, 2) : 0.96 + 0.02 * (z < 0 ? 1 : 0);
+    // Passages de roues : le bas de caisse remonte au-dessus de chaque roue.
+    let bot = 0.26 + 0.08 * (1 - endR);
+    for (const zw of WZ) { const d = Math.abs(z - zw); if (d < 0.45) bot = Math.max(bot, 0.3 + Math.sqrt(0.45 * 0.45 - d * d) * 0.85); }
+    const ring: number[][] = [];
+    for (let j = 0; j < M; j++) {
+      const a = (j / M) * Math.PI * 2;
+      const c = Math.cos(a), s = Math.sin(a);
+      const ex = Math.sign(c) * Math.pow(Math.abs(c), 0.4), ey = Math.sign(s) * Math.pow(Math.abs(s), 0.4);
+      ring.push([ex * hw, (top + bot) / 2 + ey * (top - bot) / 2, z]);
+    }
+    rings.push(ring);
+  }
+  // Habitacle : vitrage (lunette, vitres, pare-brise) en trapèze, pavillon peint par-dessus.
+  const roofY = (z: number) => z < -1.0 ? 0.94 + 0.52 * Math.min(1, (z + 1.42) / 0.42) : z > 0.15 ? 1.46 - 0.52 * Math.min(1, (z - 0.15) / 0.75) : 1.46;
+  const cab: number[][][] = [];
+  const C = 12;
+  for (let i = 0; i <= C; i++) {
+    const z = -1.42 + (i / C) * 2.32;
+    const y = Math.max(0.95, roofY(z));
+    const k = (y - 0.94) / 0.52;
+    cab.push([[0.8, 0.93, z], [0.8 - 0.14 * k, y, z], [-(0.8 - 0.14 * k), y, z], [-0.8, 0.93, z]]);
+  }
+  const parts: Part[] = [
+    [loft(rings), PAINT, 0],
+    [loft(cab), GLASS, 0],
+    [at(new THREE.BoxGeometry(1.3, 0.05, 1.12), 0, 1.475, -0.43), PAINT, 0], // pavillon
+  ];
+  for (const [x, z] of [[0.76, WZ[0]], [-0.76, WZ[0]], [0.76, WZ[1]], [-0.76, WZ[1]]]) {
+    parts.push([at(new THREE.CylinderGeometry(0.32, 0.32, 0.2, 14).rotateZ(Math.PI / 2), x, 0.32, z), TYRE, 0]);
+    parts.push([at(new THREE.CylinderGeometry(0.2, 0.2, 0.21, 8).rotateZ(Math.PI / 2), x, 0.32, z), [0.5, 0.51, 0.53], 0]);
+  }
+  for (const x of [0.52, -0.52]) {
+    parts.push([at(new THREE.BoxGeometry(0.36, 0.09, 0.08), x, 0.74, 1.99), [0.92, 0.92, 0.88], 0]); // phares
+    parts.push([at(new THREE.BoxGeometry(0.36, 0.1, 0.08), x, 0.84, -2.02), [0.55, 0.03, 0.03], 0]); // feux
+  }
+  parts.push([at(new THREE.BoxGeometry(0.5, 0.11, 0.03), 0, 0.5, 2.08), [0.92, 0.92, 0.9], 0]); // plaques
+  parts.push([at(new THREE.BoxGeometry(0.5, 0.11, 0.03), 0, 0.58, -2.1), [0.92, 0.92, 0.9], 0]);
+  return assemble(parts);
+}
+
+export function createPropGeometries(): THREE.BufferGeometry[] {
+  return [lamp(), bollard(), signal(), bench(), parkedCar()];
+}
+
+/** Teintes courantes du parc automobile (blanc, gris, noir, argent, bleu, rouge…), en linéaire. */
+export const CAR_COLORS = [0xf2f2f0, 0xe8e8e6, 0x9a9da2, 0x5c6066, 0x1c1d20, 0xb8bcc2, 0x2c3e66, 0x7a1418, 0x2f4a3a, 0x8a7a60, 0xc9c2b0, 0x123050];
 
 export function createPropMaterials(): THREE.Material[] {
   const body = new THREE.MeshStandardNodeMaterial({ vertexColors: true, roughness: 0.5, metalness: 0.35 });
@@ -91,4 +175,11 @@ export function createPropMaterials(): THREE.Material[] {
   glow.emissiveNode = c.rgb.mul(mix(nightFactor.mul(3.5).mul(step(0.5, c.r)), float(1.2), always));
   glow.maskNode = nearMask();
   return [body, glow];
+}
+
+/** Voitures garées : peinture vernie (teinte par instance), vitrage et pneus sombres. */
+export function createParkedCarMaterial(): THREE.Material {
+  const m = new THREE.MeshPhysicalNodeMaterial({ vertexColors: true, roughness: 0.4, metalness: 0.25, clearcoat: 0.7, clearcoatRoughness: 0.12 });
+  m.maskNode = nearMask();
+  return m;
 }

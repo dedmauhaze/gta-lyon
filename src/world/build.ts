@@ -941,7 +941,7 @@ export class ColliderAcc {
 // Mobilier urbain (LOD proche) : lampadaires, potelets, feux tricolores, bancs.
 // ---------------------------------------------------------------------------
 
-export const PROP = { lamp: 0, bollard: 1, signal: 2, bench: 3 } as const;
+export const PROP = { lamp: 0, bollard: 1, signal: 2, bench: 3, car: 4 } as const;
 
 /** Grille grossière des emprises de bâtiments, pour ne rien poser dans un immeuble. */
 function buildingIndex(list: BuildingData[], cell = 16) {
@@ -967,7 +967,7 @@ function buildingIndex(list: BuildingData[], cell = 16) {
 }
 
 /** Instances [x, y, z, cap, type] × n. */
-export function buildProps(roads: RoadData[], buildings: BuildingData[], g: HeightGrid): Float32Array {
+export function buildProps(roads: RoadData[], buildings: BuildingData[], g: HeightGrid, collider: ColliderAcc | null = null): Float32Array {
   const out: number[] = [];
   const inBuilding = buildingIndex(buildings);
   const put = (x: number, z: number, yaw: number, type: number) => {
@@ -981,6 +981,29 @@ export function buildProps(roads: RoadData[], buildings: BuildingData[], g: Heig
     if (r.b || r.c < ROAD_CLASS.primary || r.c > ROAD_CLASS.tertiary) return;
     for (let k = 0; k < r.pts.length; k += 2) { const key = ekey(r.pts[k], r.pts[k + 1]); (nodes.get(key) ?? nodes.set(key, new Set()).get(key)!).add(ri); }
   });
+  // Tous les carrefours (jusqu'aux rues résidentielles) : aucune voiture garée à moins de 13 m.
+  const allNodes = new Map<string, number>();
+  const jcell = new Map<string, number[]>();
+  roads.forEach((r) => {
+    if (r.b || r.c > ROAD_CLASS.service) return;
+    for (let k = 0; k < r.pts.length; k += 2) { const key = ekey(r.pts[k], r.pts[k + 1]); allNodes.set(key, (allNodes.get(key) ?? 0) + 1); }
+  });
+  roads.forEach((r) => {
+    if (r.b || r.c > ROAD_CLASS.service) return;
+    for (let k = 0; k < r.pts.length; k += 2) {
+      if ((allNodes.get(ekey(r.pts[k], r.pts[k + 1])) ?? 0) < 2) continue;
+      const ck = Math.floor(r.pts[k] / 20) + ',' + Math.floor(r.pts[k + 1] / 20);
+      (jcell.get(ck) ?? jcell.set(ck, []).get(ck)!).push(r.pts[k], r.pts[k + 1]);
+    }
+  });
+  const junctionNear = (x: number, z: number) => {
+    const cx = Math.floor(x / 20), cz = Math.floor(z / 20);
+    for (let dx = -1; dx <= 1; dx++) for (let dz = -1; dz <= 1; dz++) {
+      const l = jcell.get(cx + dx + ',' + (cz + dz));
+      if (l) for (let k = 0; k < l.length; k += 2) if (Math.hypot(l[k] - x, l[k + 1] - z) < 13) return true;
+    }
+    return false;
+  };
   roads.forEach((r, ri) => {
     if (r.b || r.c < ROAD_CLASS.primary || r.c > ROAD_CLASS.residential) return;
     const p = r.pts;
@@ -1018,6 +1041,42 @@ export function buildProps(roads: RoadData[], buildings: BuildingData[], g: Heig
       } else nextBol = dist + len;
       dist += len;
     }
+    // Voitures garées le long du trottoir (rues secondaires à résidentielles), loin des carrefours.
+    if (r.c >= ROAD_CLASS.secondary && (r.w >= 5.5 || r.o)) {
+      const both = r.w >= 8;
+      const off2 = r.w / 2 - 1.0;
+      let d0 = 0;
+      for (let k = 2; k < p.length; k += 2) {
+        const ax = p[k - 2], az = p[k - 1], bx = p[k], bz = p[k + 1];
+        const len = Math.hypot(bx - ax, bz - az);
+        if (len < 14) { d0 += len; continue; }
+        const tx = (bx - ax) / len, tz = (bz - az) / len, nx = -tz, nz = tx;
+        const yaw = Math.atan2(tx, tz);
+        for (let t = 9; t < len - 9; t += 5.6) {
+          for (const side of both ? [1, -1] : [-1]) {
+            if (rnd(Math.floor((d0 + t) * 3) + side * 7) < 0.32) continue;
+            const x = ax + tx * t + nx * off2 * side, z = az + tz * t + nz * off2 * side;
+            if (junctionNear(x, z)) continue;
+            const before = out.length;
+            put(x, z, yaw + (side > 0 ? Math.PI : 0) + (rnd(k + t) - 0.5) * 0.05, PROP.car);
+            if (collider && out.length > before) {
+              const y = out[out.length - 4];
+              const c = Math.cos(yaw), sn = Math.sin(yaw);
+              const corner = (u: number, v: number, h: number) => [x + c * u + sn * v, y + h, z - sn * u + c * v];
+              const hx = 0.86, hz = 2.1, h0 = 0.25, h1 = 1.35;
+              const pts4 = [[-hx, -hz], [hx, -hz], [hx, hz], [-hx, hz]];
+              for (let e = 0; e < 4; e++) {
+                const [u0, v0] = pts4[e], [u1, v1] = pts4[(e + 1) % 4];
+                collider.quad(corner(u0, v0, h0), corner(u1, v1, h0), corner(u1, v1, h1), corner(u0, v0, h1));
+              }
+              collider.quad(corner(-hx, -hz, h1), corner(hx, -hz, h1), corner(hx, hz, h1), corner(-hx, hz, h1));
+            }
+          }
+        }
+        d0 += len;
+      }
+    }
+
     // Feux tricolores aux carrefours des grands axes, à droite avant la ligne d'arrêt (chaque approche).
     if (r.c <= ROAD_CLASS.secondary) {
       const n = p.length / 2;

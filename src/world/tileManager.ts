@@ -4,7 +4,10 @@ import { FAR_RADIUS, NEAR_RADIUS, WORLD_BOUNDS } from '../config.ts';
 import { lonLatToLocal, tileKey, tileOf } from '../geo.ts';
 import type { BuiltTile, GeomArrays } from './buildTypes.ts';
 import type { WorkerRequest, WorkerResponse } from './tileWorker.ts';
-import { createPropGeometries, createPropMaterials } from '../render/props.ts';
+import { CAR_COLORS, createParkedCarMaterial, createPropGeometries, createPropMaterials } from '../render/props.ts';
+
+/** Type de mobilier « voiture garée » (PROP.car côté construction). */
+const CAR_TYPE = 4;
 import {
   createBuildingMaterial, createRailMaterial, createRoadMaterial, createTerrainMaterial, createTreeGeometry,
   createTreeMaterial, createWaterMaterial, hybrid,
@@ -68,6 +71,7 @@ export class TileManager {
   private readonly treeMat = createTreeMaterial();
   private readonly propGeos = createPropGeometries();
   private readonly propMats = createPropMaterials();
+  private readonly carMat = createParkedCarMaterial();
   /** Appelé quand une tuile change (minicarte, apparition). */
   onTileChange: (() => void) | null = null;
   errors = 0;
@@ -253,20 +257,26 @@ export class TileManager {
     // Mobilier urbain : un InstancedMesh par type.
     const nProps = data.props.length / 5;
     if (nProps) {
-      const counts = [0, 0, 0, 0];
+      const counts = [0, 0, 0, 0, 0];
       for (let k = 0; k < nProps; k++) counts[data.props[k * 5 + 4]]++;
       const mtx = new THREE.Matrix4(), q = new THREE.Quaternion(), one = new THREE.Vector3(1, 1, 1), p = new THREE.Vector3();
+      const carColor = new THREE.Color();
       const up = new THREE.Vector3(0, 1, 0);
       this.propGeos.forEach((geo, type) => {
         if (!counts[type]) return;
-        const inst = new THREE.InstancedMesh(geo, this.propMats, counts[type]);
+        const inst = new THREE.InstancedMesh(geo, type === CAR_TYPE ? this.carMat : this.propMats, counts[type]);
         let n = 0;
         for (let k = 0; k < nProps; k++) {
           const o = k * 5;
           if (data.props[o + 4] !== type) continue;
           q.setFromAxisAngle(up, data.props[o + 3]);
           p.set(data.props[o], data.props[o + 1], data.props[o + 2]);
-          inst.setMatrixAt(n++, mtx.compose(p, q, one));
+          inst.setMatrixAt(n, mtx.compose(p, q, one));
+          if (type === CAR_TYPE) {
+            const h = Math.abs(Math.sin(data.props[o] * 12.9898 + data.props[o + 2] * 78.233) * 43758.5453) % 1;
+            inst.setColorAt(n, carColor.setHex(CAR_COLORS[Math.floor(h * CAR_COLORS.length)]));
+          }
+          n++;
         }
         inst.castShadow = type !== 1;
         inst.receiveShadow = true;
