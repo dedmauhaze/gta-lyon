@@ -1,5 +1,5 @@
 import * as THREE from 'three/webgpu';
-import { float, max, mix, step, vec4, vertexColor } from 'three/tsl';
+import { abs, float, floor, hash, instanceIndex, max, mix, step, uniformArray, varying, vec3, vec4, vertexColor } from 'three/tsl';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { nearMask, nightFactor } from './materials.ts';
 
@@ -136,23 +136,25 @@ function parkedCar(): THREE.BufferGeometry {
     const z = -1.42 + (i / C) * 2.32;
     const y = Math.max(0.95, roofY(z));
     const k = (y - 0.94) / 0.52;
-    cab.push([[0.8, 0.93, z], [0.8 - 0.14 * k, y, z], [-(0.8 - 0.14 * k), y, z], [-0.8, 0.93, z]]);
+    // Base de l'habitacle enfouie dans la caisse (plus étroite, plus basse) : aucune surface coplanaire avec la
+    // carrosserie, donc pas de scintillement peinture/vitrage.
+    cab.push([[0.72, 0.86, z], [0.79 - 0.14 * k, y, z], [-(0.79 - 0.14 * k), y, z], [-0.72, 0.86, z]]);
   }
   const parts: Part[] = [
     [loft(rings), PAINT, 0],
     [loft(cab), GLASS, 0],
-    [at(new THREE.BoxGeometry(1.3, 0.05, 1.12), 0, 1.475, -0.43), PAINT, 0], // pavillon
+    [at(new THREE.BoxGeometry(1.2, 0.04, 1.04), 0, 1.47, -0.43), PAINT, 0], // pavillon
   ];
   for (const [x, z] of [[0.76, WZ[0]], [-0.76, WZ[0]], [0.76, WZ[1]], [-0.76, WZ[1]]]) {
     parts.push([at(new THREE.CylinderGeometry(0.32, 0.32, 0.2, 14).rotateZ(Math.PI / 2), x, 0.32, z), TYRE, 0]);
     parts.push([at(new THREE.CylinderGeometry(0.2, 0.2, 0.21, 8).rotateZ(Math.PI / 2), x, 0.32, z), [0.5, 0.51, 0.53], 0]);
   }
   for (const x of [0.52, -0.52]) {
-    parts.push([at(new THREE.BoxGeometry(0.36, 0.09, 0.08), x, 0.74, 1.99), [0.92, 0.92, 0.88], 0]); // phares
+    parts.push([at(new THREE.BoxGeometry(0.36, 0.09, 0.08), x, 0.74, 1.99), [0.86, 0.86, 0.82], 0]); // phares
     parts.push([at(new THREE.BoxGeometry(0.36, 0.1, 0.08), x, 0.84, -2.02), [0.55, 0.03, 0.03], 0]); // feux
   }
-  parts.push([at(new THREE.BoxGeometry(0.5, 0.11, 0.03), 0, 0.5, 2.08), [0.92, 0.92, 0.9], 0]); // plaques
-  parts.push([at(new THREE.BoxGeometry(0.5, 0.11, 0.03), 0, 0.58, -2.1), [0.92, 0.92, 0.9], 0]);
+  parts.push([at(new THREE.BoxGeometry(0.5, 0.11, 0.03), 0, 0.5, 2.08), [0.84, 0.84, 0.82], 0]); // plaques
+  parts.push([at(new THREE.BoxGeometry(0.5, 0.11, 0.03), 0, 0.58, -2.1), [0.84, 0.84, 0.82], 0]);
   return assemble(parts);
 }
 
@@ -177,9 +179,26 @@ export function createPropMaterials(): THREE.Material[] {
   return [body, glow];
 }
 
-/** Voitures garées : peinture vernie (teinte par instance), vitrage et pneus sombres. */
+/**
+ * Voitures garées : matériau par partie, décodé depuis la couleur de sommet (blanc = carrosserie, teinte tirée par
+ * instance ; vitrage sombre très lisse ; pneus mats ; jantes métalliques). La teinte vient de l'indice d'instance,
+ * ce qui laisse les autres parties intactes (une couleur d'instance les teinterait toutes).
+ */
 export function createParkedCarMaterial(): THREE.Material {
-  const m = new THREE.MeshPhysicalNodeMaterial({ vertexColors: true, roughness: 0.4, metalness: 0.25, clearcoat: 0.7, clearcoatRoughness: 0.12 });
+  const m = new THREE.MeshPhysicalNodeMaterial();
+  const vc = vertexColor();
+  const isPaint = step(0.95, vc.r).mul(step(0.95, vc.b));
+  const isGlass = step(0.065, vc.b).mul(step(vc.b, 0.075)).mul(step(vc.r, 0.055));
+  const isTyre = step(vc.r, 0.04);
+  const isRim = step(abs(vc.g.sub(0.51)), 0.005);
+  const pal = uniformArray(CAR_COLORS.map((h) => new THREE.Color(h)), 'color');
+  const pick = floor(hash(float(instanceIndex).mul(0.6180339).add(0.37)).mul(CAR_COLORS.length)).toInt();
+  const paintCol = vec3(varying(pal.element(pick)) as any);
+  m.colorNode = vec4(mix(mix(vc.rgb, vec3(0.012, 0.014, 0.016), isGlass), paintCol, isPaint), 1);
+  m.roughnessNode = mix(mix(mix(mix(float(0.55), float(0.32), isPaint), float(0.03), isGlass), float(0.88), isTyre), float(0.28), isRim);
+  m.metalnessNode = mix(mix(float(0), float(0.3), isPaint), float(0.9), isRim);
+  m.clearcoatNode = isPaint.add(isGlass).min(1);
+  m.clearcoatRoughnessNode = float(0.06);
   m.maskNode = nearMask();
   return m;
 }

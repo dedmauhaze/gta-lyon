@@ -1,6 +1,7 @@
 import * as THREE from 'three/webgpu';
 import { pass, mrt, output, emissive, normalView, vec2, vec3, vec4, mix, min, float, convertToTexture, screenUV, screenSize } from 'three/tsl';
 import { ao } from 'three/addons/tsl/display/GTAONode.js';
+import { denoise } from 'three/addons/tsl/display/DenoiseNode.js';
 import { bloom } from 'three/addons/tsl/display/BloomNode.js';
 import { fxaa } from 'three/addons/tsl/display/FXAANode.js';
 import { ssr } from 'three/addons/tsl/display/SSRNode.js';
@@ -163,7 +164,10 @@ export class Renderer {
       aoPass.resolutionScale = 0.5;
       aoPass.radius.value = 2.5;
       aoPass.scale.value = 1.1;
-      const occ = aoPass.getTextureNode().sample(screenUV).r;
+      // Débruitage (respectueux des arêtes) : sans lui, le GTAO à 16 échantillons laisse un grain visible sur les
+      // surfaces lisses et claires (carrosseries, enduits).
+      const aoClean = denoise(aoPass.getTextureNode(), scenePass.getTextureNode('depth'), scenePass.getTextureNode('normal'), this.camera);
+      const occ = (aoClean as any).r;
       color = vec4(color.rgb.mul(mix(float(1), occ, 0.85)), color.a);
     }
     // Bloom sur la composante émissive (phares, vitrines) + un peu sur la scène (reflets du soleil).

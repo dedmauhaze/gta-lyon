@@ -4,7 +4,7 @@ import { FAR_RADIUS, NEAR_RADIUS, WORLD_BOUNDS } from '../config.ts';
 import { lonLatToLocal, tileKey, tileOf } from '../geo.ts';
 import type { BuiltTile, GeomArrays } from './buildTypes.ts';
 import type { WorkerRequest, WorkerResponse } from './tileWorker.ts';
-import { CAR_COLORS, createParkedCarMaterial, createPropGeometries, createPropMaterials } from '../render/props.ts';
+import { createParkedCarMaterial, createPropGeometries, createPropMaterials } from '../render/props.ts';
 
 /** Type de mobilier « voiture garée » (PROP.car côté construction). */
 const CAR_TYPE = 4;
@@ -260,7 +260,6 @@ export class TileManager {
       const counts = [0, 0, 0, 0, 0];
       for (let k = 0; k < nProps; k++) counts[data.props[k * 5 + 4]]++;
       const mtx = new THREE.Matrix4(), q = new THREE.Quaternion(), one = new THREE.Vector3(1, 1, 1), p = new THREE.Vector3();
-      const carColor = new THREE.Color();
       const up = new THREE.Vector3(0, 1, 0);
       this.propGeos.forEach((geo, type) => {
         if (!counts[type]) return;
@@ -272,10 +271,6 @@ export class TileManager {
           q.setFromAxisAngle(up, data.props[o + 3]);
           p.set(data.props[o], data.props[o + 1], data.props[o + 2]);
           inst.setMatrixAt(n, mtx.compose(p, q, one));
-          if (type === CAR_TYPE) {
-            const h = Math.abs(Math.sin(data.props[o] * 12.9898 + data.props[o + 2] * 78.233) * 43758.5453) % 1;
-            inst.setColorAt(n, carColor.setHex(CAR_COLORS[Math.floor(h * CAR_COLORS.length)]));
-          }
           n++;
         }
         inst.castShadow = type !== 1;
