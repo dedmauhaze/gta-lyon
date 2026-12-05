@@ -383,10 +383,13 @@ export function createWaterMaterial(): THREE.MeshPhysicalNodeMaterial {
     .add(mx_noise_float(vec3(q.mul(1.8).sub(vec2(t.mul(1.3), 0)), 7)).mul(0.12));
   const dx = h(p.add(vec2(e, 0))).sub(h(p.sub(vec2(e, 0))));
   const dz = h(p.add(vec2(0, e))).sub(h(p.sub(vec2(0, e))));
-  const nWorld = normalize(vec3(dx.mul(-0.35), 1, dz.mul(-0.35)));
+  // Au loin, vagues aplanies : le fleuve devient un miroir calme (reflet net des façades et du ciel) au lieu d'un
+  // bruit de normales qui donnait un aspect de gravier en vue rasante.
+  const calm = float(1).sub(smoothstep(60, 320, camDist()).mul(0.85));
+  const nWorld = normalize(vec3(dx.mul(-0.35).mul(calm), 1, dz.mul(-0.35).mul(calm)));
   m.normalNode = normalize(cameraViewMatrix.mul(vec4(nWorld, 0)).xyz);
   m.colorNode = vec4(mix(vec3(0.05, 0.11, 0.12), vec3(0.08, 0.16, 0.15), mx_noise_float(vec3(p.mul(0.01), 0)).mul(0.5).add(0.5)), 1);
-  m.roughness = 0.04;
+  m.roughnessNode = mix(float(0.04), float(0.1), smoothstep(80, 400, camDist()));
   m.metalness = 0;
   m.specularIntensity = 1;
   m.ior = 1.333;
