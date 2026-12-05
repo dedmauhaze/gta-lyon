@@ -71,7 +71,7 @@ def is_round_part(a, b):
     return a.z < 0.06 * H + 0.03 and 0.35 < dz < 1.3 and abs(dy - dz) < 0.3 * dz and (b.x - a.x) < 0.42 * W \
         and (abs(a.x) > 0.2 * W or abs(b.x) > 0.2 * W)
 
-named = [o for o in meshes() if any(k in (o.name + ' ' + ' '.join(m.name for m in o.data.materials if m)).lower() for k in WHEEL)]
+named = [o for o in meshes() if 'steer' not in o.name.lower() and any(k in (o.name + ' ' + ' '.join(m.name for m in o.data.materials if m)).lower() for k in WHEEL)]
 parts = []
 if named:
     # Un objet nommé roue peut contenir les quatre : on le découpe en pièces.
@@ -97,11 +97,8 @@ else:
                 parts.append(o)
     print('Roues par forme :', len(rounds), 'pièces rondes,', len(parts), 'pièces au total')
 
-# Pièces trop hautes pour une roue (ailes, garde-boue nommés « wheel… ») : rendues à la caisse.
-hs = sorted(bbox([o])[1].z - bbox([o])[0].z for o in parts)
-big = [h for h in hs if h > 0.3]
-med = big[len(big) // 2] if big else 1
-parts = [o for o in parts if bbox([o])[1].z - bbox([o])[0].z <= 1.3 * med]
+# Pièces qui ne touchent pas le sol (volant, ailes nommées « wheel… ») : rendues à la caisse.
+parts = [o for o in parts if bbox([o])[0].z < 0.35]
 wheels = {}
 for o in parts:
     a, b = bbox([o]); m = (a + b) / 2
