@@ -26,9 +26,10 @@ Paramètres d'URL : `?h=14` pour choisir l'heure de départ, `?photo=0` pour dé
 | `src/world` | Génération des maillages dans un Web Worker, streaming des tuiles et LOD |
 | `src/render` | Renderer WebGPU (repli WebGL 2 automatique), ciel physique, ombres, matériaux procéduraux (TSL) |
 | `src/photomesh` | Streaming du photomaillage 3D Grand Lyon (3D Tiles) : index, décodage b3dm, niveaux de détail |
-| `src/game` | Véhicule (Rapier, raycast vehicle), caméra, entrées, son moteur synthétisé |
+| `src/game` | Véhicule (Rapier, raycast vehicle), caméra, entrées, son (boucles moteur enregistrées, ambiance) |
 | `src/ui` | Minicarte |
 | `scripts/bake.ts` | Précalcul des tuiles OSM dans `public/tiles/osm/` |
+| `scripts/audio/` | Téléchargement (Wikimedia Commons), vérification de licence et découpe des sons dans `public/audio/` |
 
 - La ville est découpée en tuiles de 500 m. Autour du joueur : 3×3 tuiles en détail complet
   (routes, collisions, orthophoto 2048 px), puis un anneau lointain (relief, bâtiments, orthophoto 512 px).
@@ -73,6 +74,10 @@ sont servies en priorité par le site.
 - Photomaillage 3D 2023 © Métropole de Lyon, Licence Ouverte 2.0 — https://data.grandlyon.com
 - Bibliothèques : Three.js (MIT), Rapier (Apache-2.0).
 - Aucun asset propriétaire : véhicule, arbres et matériaux du rendu procédural sont générés procéduralement.
+- Sons : enregistrements libres de Wikimedia Commons, détail et licences dans `public/audio/CREDITS.md`.
+  Les boucles moteur (en charge / hors charge, plusieurs régimes) sont produites par
+  `python3 scripts/audio/engine.py <enregistrement Seat Ibiza>` à partir du fichier Commons crédité.
+  L'ambiance de ville vient de `scripts/audio/sources.json` (workflow « Sons (licences libres) »).
 
 ## Crédits des assets
 

@@ -236,7 +236,7 @@ async function main() {
       const bf = new THREE.Vector3(0, 0, 1).applyQuaternion(q);
       blob.rotation.y = Math.atan2(bf.x, bf.z);
     }
-    audio.update(car.rpm, input.throttle);
+    audio.update({ rpm: car.rpm, throttle: input.throttle, speed: car.speed, slip: car.slip, velocity: car.body.linvel(), position: p });
 
     r.render();
 
