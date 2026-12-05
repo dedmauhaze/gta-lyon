@@ -25,6 +25,8 @@ const camDist = () => positionWorld.xz.distance(cameraPosition.xz);
 export const nearMask = () => hybrid.lessThan(0.5).or(camDist().lessThan(hybridReach()));
 /** Photomaillage : complément exact de nearMask (aucun trou, aucun recouvrement). */
 export const farMask = () => camDist().greaterThanEqual(hybridReach());
+/** Direction du soleil (monde, normalisée), mise à jour avec l'heure. */
+export const sunDirU = uniform(new THREE.Vector3(0, 1, 0));
 /** Humidité de la chaussée (0 sec → 1 trempé). */
 export const wetness = uniform(0);
 
@@ -473,9 +475,18 @@ export function createRailMaterial(): THREE.MeshStandardNodeMaterial {
  * Arbre d'alignement (platane / tilleul) : tronc et branches maîtresses texturés d'écorce, houppier en cartes
  * de feuillage (texture CC0 avec opacité), orientées au hasard dans un ellipsoïde. Attribut `part` : 0 bois, 1 feuilles.
  */
-export function createTreeGeometry(): THREE.BufferGeometry {
+/** Silhouettes : 0 platane (large), 1 tilleul (ovoïde haut), 2 jeune arbre (petit, houppier rond). */
+const TREE_SHAPES = [
+  { seed: 7, trunk: 3.4, r0: 0.17, r1: 0.27, cy: 5.4, rx: 2.9, ry: 1.9, cards: 110 },
+  { seed: 31, trunk: 3.9, r0: 0.15, r1: 0.24, cy: 6.1, rx: 2.2, ry: 2.6, cards: 100 },
+  { seed: 101, trunk: 2.6, r0: 0.1, r1: 0.16, cy: 4.3, rx: 1.9, ry: 1.6, cards: 70 },
+];
+export const TREE_VARIANTS = TREE_SHAPES.length;
+
+export function createTreeGeometry(variant = 0): THREE.BufferGeometry {
+  const S = TREE_SHAPES[variant];
   const pos: number[] = [], nrm: number[] = [], uvs: number[] = [], part: number[] = [], cuv: number[] = [];
-  let seed = 7;
+  let seed = S.seed;
   const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
   let leafRep = 4;
   const uvOff = [0, 0];
@@ -487,7 +498,7 @@ export function createTreeGeometry(): THREE.BufferGeometry {
       pos.push(P[k * 3], P[k * 3 + 1], P[k * 3 + 2]);
       if (p >= 1) {
         // Feuillage : normale sphérique depuis le centre du houppier (éclairage volumique, pas de plans visibles).
-        const nx = P[k * 3], ny = (P[k * 3 + 1] - 5.4) * 1.4, nz = P[k * 3 + 2];
+        const nx = P[k * 3], ny = (P[k * 3 + 1] - S.cy) * 1.4, nz = P[k * 3 + 2];
         const l = Math.hypot(nx, ny, nz) || 1;
         nrm.push(nx / l, ny / l, nz / l);
         // Atlas de 4 feuilles répété : feuilles d'environ 25 cm, décalage aléatoire par grappe.
@@ -502,28 +513,28 @@ export function createTreeGeometry(): THREE.BufferGeometry {
     }
   };
   // Tronc + 4 branches maîtresses.
-  const trunk = new THREE.CylinderGeometry(0.17, 0.27, 3.4, 9, 1, true);
-  trunk.scale(1, 1, 1);
-  trunk.translate(0, 1.7, 0);
+  const trunk = new THREE.CylinderGeometry(S.r0, S.r1, S.trunk, 9, 1, true);
+  trunk.translate(0, S.trunk / 2, 0);
   const tu = trunk.attributes.uv as THREE.BufferAttribute;
   for (let k = 0; k < tu.count; k++) tu.setXY(k, tu.getX(k) * 1.2, tu.getY(k) * 2.2);
   push(trunk, 0);
   for (let b = 0; b < 4; b++) {
-    const br = new THREE.CylinderGeometry(0.06, 0.13, 2.6, 6, 1, true);
-    br.translate(0, 1.3, 0);
-    br.rotateZ(0.55 + rnd() * 0.25);
+    const bl = S.rx * 0.9;
+    const br = new THREE.CylinderGeometry(0.06 * S.r1 / 0.27, 0.13 * S.r1 / 0.27, bl, 6, 1, true);
+    br.translate(0, bl / 2, 0);
+    br.rotateZ((0.55 + rnd() * 0.25) * (S.rx / S.ry > 1.2 ? 1 : 0.6));
     br.rotateY((b / 4) * Math.PI * 2 + rnd());
-    br.translate(0, 3.1, 0);
+    br.translate(0, S.trunk - 0.3, 0);
     push(br, 0);
   }
   // Cœur du houppier : volume opaque plus sombre qui comble les trous entre les cartes (sinon effet pointillé).
   const core = new THREE.IcosahedronGeometry(1, 2);
-  core.scale(2.3, 1.45, 2.3);
-  core.translate(0, 5.4, 0);
+  core.scale(S.rx * 0.8, S.ry * 0.76, S.rx * 0.8);
+  core.translate(0, S.cy, 0);
   leafRep = 3; uvOff[0] = 0.3; uvOff[1] = 0.7;
   push(core, 2);
   // Houppier : cartes de feuillage (deux plans croisés par grappe).
-  for (let c = 0; c < 110; c++) {
+  for (let c = 0; c < S.cards; c++) {
     let x = 0, y = 0, z = 0;
     do { x = rnd() * 2 - 1; y = rnd() * 2 - 1; z = rnd() * 2 - 1; } while (x * x + y * y + z * z > 1);
     const size = 1.6 + rnd() * 0.8;
@@ -534,7 +545,7 @@ export function createTreeGeometry(): THREE.BufferGeometry {
       q.rotateY(rot);
       q.rotateX((rnd() - 0.5) * 1.2);
       q.rotateY(rnd() * Math.PI * 2);
-      q.translate(x * 2.9, 5.4 + y * 1.9, z * 2.9);
+      q.translate(x * S.rx, S.cy + y * S.ry, z * S.rx);
       push(q, 1);
     }
   }
@@ -560,17 +571,33 @@ export function createTreeMaterial(): THREE.MeshStandardNodeMaterial {
   // Bords des cartes arrondis : plus de silhouettes carrées.
   const edge = smoothstep(0.25, 0.5, length(attribute('cuv', 'vec2').sub(0.5)));
   const foliage = n1.mul(0.65).add(n2.mul(0.35)).sub(edge.mul(0.9));
+  // De près : vraies feuilles (atlas CC0 avec opacité) ; au loin : touffes de bruit, plus stables.
+  const leafOp = texture(tex('leaves', 'opacity'), lu).r;
+  const leafTex = texture(tex('leaves', 'color'), lu).rgb;
+  const nearLeaf = float(1).sub(smoothstep(14, 30, camDist()));
   // Variation de teinte par arbre et par grappe (saison, exposition).
   const tint = mx_noise_float(positionWorld.mul(0.35)).mul(0.18).add(1);
+  const treeHue = mx_noise_float(positionWorld.mul(0.04)).mul(0.5).add(0.5);
   // Occlusion approximative : le bas et l'intérieur du houppier sont plus sombres.
   const crownAO = smoothstep(3.2, 7.2, positionLocal.y).mul(0.45).add(0.55);
-  const green = mix(vec3(0.13, 0.22, 0.06), vec3(0.34, 0.46, 0.14), n2.mul(0.5).add(0.5).add(n1.mul(0.3)).clamp(0, 1));
-  const leafCol = green.mul(tint).mul(crownAO).mul(mix(float(1), float(0.4), isCore));
+  const green = mix(mix(vec3(0.13, 0.22, 0.06), vec3(0.34, 0.46, 0.14), n2.mul(0.5).add(0.5).add(n1.mul(0.3)).clamp(0, 1)),
+    mix(vec3(0.20, 0.27, 0.07), vec3(0.42, 0.44, 0.16), n2.mul(0.5).add(0.5)), treeHue.mul(0.5));
+  const leafVar = leafTex.div(max(luminance(leafTex), 0.04)).mul(luminance(leafTex).div(0.3)).clamp(0, 2);
+  const leafCol = green.mul(mix(float(1), leafVar, nearLeaf.mul(0.8))).mul(tint).mul(crownAO).mul(mix(float(1), float(0.4), isCore));
   m.colorNode = vec4(mix(bark, leafCol, isLeaf), 1);
-  m.roughnessNode = mix(float(0.9), float(0.75), isLeaf);
+  m.roughnessNode = mix(float(0.9), float(0.7), isLeaf);
+  // Transluscence : feuilles vues à contre-jour, le soleil passe au travers (lisière lumineuse du houppier).
+  const toFrag = normalize(positionWorld.sub(cameraPosition));
+  const back = pow(max(dot(toFrag, sunDirU), 0), 5).mul(smoothstep(-0.05, 0.1, sunDirU.y));
+  const edgeLit = float(1).sub(isCore).mul(smoothstep(4.0, 7.5, positionLocal.y).mul(0.5).add(0.5));
+  m.emissiveNode = leafCol.mul(vec3(1.2, 1.25, 0.55)).mul(back).mul(edgeLit).mul(isLeaf).mul(0.9);
   // Découpe : plus couvrante au loin (le houppier reste plein, sans pointillés).
   const thr = mix(float(0.02), float(-0.25), smoothstep(8, 60, camDist()));
-  m.maskNode = nearMask().and(isLeaf.lessThan(0.5).or(isCore.greaterThan(0.5)).or(foliage.greaterThan(thr)));
+  const cutFar = foliage.greaterThan(thr);
+  // De près : mêmes touffes organiques, mais leurs bords sont découpés feuille à feuille.
+  const cutNear = foliage.greaterThan(thr.sub(0.08)).and(leafOp.greaterThan(0.4).or(foliage.greaterThan(thr.add(0.22))));
+  const leafKeep = nearLeaf.greaterThan(0.5).select(cutNear, cutFar);
+  m.maskNode = nearMask().and(isLeaf.lessThan(0.5).or(isCore.greaterThan(0.5)).or(leafKeep));
   return m;
 }
 

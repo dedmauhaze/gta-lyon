@@ -10,7 +10,7 @@ import { createParkedCarMaterial, createPropGeometries, createPropMaterials } fr
 const CAR_TYPE = 4;
 import {
   createBuildingMaterial, createRailMaterial, createRoadMaterial, createTerrainMaterial, createTreeGeometry,
-  createTreeMaterial, createWaterMaterial, hybrid,
+  createTreeMaterial, createWaterMaterial, hybrid, TREE_VARIANTS,
 } from '../render/materials.ts';
 
 type Lod = 'near' | 'far';
@@ -67,7 +67,7 @@ export class TileManager {
   private readonly roadMat = createRoadMaterial();
   private readonly waterMat = createWaterMaterial();
   private readonly railMat = createRailMaterial();
-  private readonly treeGeo = createTreeGeometry();
+  private readonly treeGeos = Array.from({ length: TREE_VARIANTS }, (_, v) => createTreeGeometry(v));
   private readonly treeMat = createTreeMaterial();
   private readonly propGeos = createPropGeometries();
   private readonly propMats = createPropMaterials();
@@ -237,21 +237,31 @@ export class TileManager {
     }
     const nTrees = data.trees.length / 4;
     if (nTrees) {
-      const inst = new THREE.InstancedMesh(this.treeGeo, this.treeMat, nTrees);
+      // Trois silhouettes d'arbres (tirées par position), échelle légèrement anisotrope : plus de clones.
+      const variantOf = (k: number) => Math.floor(Math.abs(Math.sin(data.trees[k * 4] * 3.17 + data.trees[k * 4 + 2] * 1.93) * 9631.7) % 1 * TREE_VARIANTS);
+      const counts = new Array(TREE_VARIANTS).fill(0);
+      for (let k = 0; k < nTrees; k++) counts[variantOf(k)]++;
       const mtx = new THREE.Matrix4(), q = new THREE.Quaternion(), s = new THREE.Vector3(), p = new THREE.Vector3();
       const up = new THREE.Vector3(0, 1, 0);
-      for (let k = 0; k < nTrees; k++) {
-        const o = k * 4;
-        q.setFromAxisAngle(up, (data.trees[o] * 13.37 + data.trees[o + 2] * 7.1) % (Math.PI * 2));
-        s.setScalar(data.trees[o + 3]);
-        p.set(data.trees[o], data.trees[o + 1] - 0.2, data.trees[o + 2]);
-        inst.setMatrixAt(k, mtx.compose(p, q, s));
-      }
-      inst.castShadow = true;
-      inst.receiveShadow = true;
-      inst.computeBoundingSphere();
-      inst.name = 'trees';
-      group.add(inst);
+      this.treeGeos.forEach((geo, v) => {
+        if (!counts[v]) return;
+        const inst = new THREE.InstancedMesh(geo, this.treeMat, counts[v]);
+        let n = 0;
+        for (let k = 0; k < nTrees; k++) {
+          if (variantOf(k) !== v) continue;
+          const o = k * 4, sc = data.trees[o + 3];
+          const h = Math.abs(Math.sin(data.trees[o] * 7.7 + data.trees[o + 2] * 3.3) * 4271.3) % 1;
+          q.setFromAxisAngle(up, (data.trees[o] * 13.37 + data.trees[o + 2] * 7.1) % (Math.PI * 2));
+          s.set(sc * (0.92 + 0.16 * h), sc * (0.9 + 0.2 * ((h * 7.3) % 1)), sc * (0.92 + 0.16 * ((h * 3.1) % 1)));
+          p.set(data.trees[o], data.trees[o + 1] - 0.2, data.trees[o + 2]);
+          inst.setMatrixAt(n++, mtx.compose(p, q, s));
+        }
+        inst.castShadow = true;
+        inst.receiveShadow = true;
+        inst.computeBoundingSphere();
+        inst.name = 'trees';
+        group.add(inst);
+      });
     }
 
     // Mobilier urbain : un InstancedMesh par type.

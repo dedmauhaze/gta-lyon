@@ -7,7 +7,7 @@ import { fxaa } from 'three/addons/tsl/display/FXAANode.js';
 import { ssr } from 'three/addons/tsl/display/SSRNode.js';
 import { CSMShadowNode } from 'three/addons/csm/CSMShadowNode.js';
 import { SkyMesh } from 'three/addons/objects/SkyMesh.js';
-import { nightFactor } from './materials.ts';
+import { nightFactor, sunDirU } from './materials.ts';
 
 export type Quality = 'low' | 'medium' | 'high';
 
@@ -219,6 +219,7 @@ export class Renderer {
     this.hemi.intensity = 0.1 + 0.24 * day;
     this.hemi.color.set(0x8fa6cc).lerp(new THREE.Color(0xd4dcf0), day);
     nightFactor.value = 1 - THREE.MathUtils.smoothstep(this.sunDir.y, -0.1, 0.06);
+    sunDirU.value.copy(this.sunDir);
 
     const fog = this.scene.fog as THREE.Fog;
     // Brume atmosphérique : les lointains se fondent dans le ciel (perspective aérienne).

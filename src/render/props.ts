@@ -1,5 +1,5 @@
 import * as THREE from 'three/webgpu';
-import { abs, float, floor, hash, instanceIndex, max, mix, step, uniformArray, varying, vec3, vec4, vertexColor } from 'three/tsl';
+import { abs, float, floor, fract, sin, instanceIndex, max, mix, step, varying, vec3, vec4, vertexColor } from 'three/tsl';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { nearMask, nightFactor } from './materials.ts';
 
@@ -191,9 +191,10 @@ export function createParkedCarMaterial(): THREE.Material {
   const isGlass = step(0.065, vc.b).mul(step(vc.b, 0.075)).mul(step(vc.r, 0.055));
   const isTyre = step(vc.r, 0.04);
   const isRim = step(abs(vc.g.sub(0.51)), 0.005);
-  const pal = uniformArray(CAR_COLORS.map((h) => new THREE.Color(h)), 'color');
-  const pick = floor(hash(float(instanceIndex).mul(0.6180339).add(0.37)).mul(CAR_COLORS.length)).toInt();
-  const paintCol = vec3(varying(pal.element(pick)) as any);
+  const pick = varying(floor(fract(sin(float(instanceIndex).mul(12.9898).add(4.1)).mul(43758.5453)).mul(CAR_COLORS.length)));
+  const lin = (h: number) => { const c = new THREE.Color(h); return vec3(c.r, c.g, c.b); };
+  let paintCol: any = lin(CAR_COLORS[0]);
+  CAR_COLORS.forEach((h, i) => { if (i) paintCol = mix(paintCol, lin(h), step(i - 0.5, pick)); });
   m.colorNode = vec4(mix(mix(vc.rgb, vec3(0.012, 0.014, 0.016), isGlass), paintCol, isPaint), 1);
   m.roughnessNode = mix(mix(mix(mix(float(0.55), float(0.32), isPaint), float(0.03), isGlass), float(0.88), isTyre), float(0.28), isRim);
   m.metalnessNode = mix(mix(float(0), float(0.3), isPaint), float(0.9), isRim);
