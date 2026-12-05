@@ -2,7 +2,7 @@
  * Précalcule les tuiles OSM (public/tiles/osm/{i}_{j}.json) pour éviter d'interroger
  * Overpass en direct. Usage : npm run bake [-- --area=presquile|lyon]
  */
-import { mkdir, writeFile, access } from 'node:fs/promises';
+import { mkdir, writeFile, access, readdir } from 'node:fs/promises';
 import { lonLatToLocal, tileBounds, tileOf, boundsToLonLat } from '../src/geo.ts';
 import { overpassQuery, processOsm, type OverpassJson } from '../src/data/process.ts';
 import { OVERPASS_ENDPOINTS, WORLD_BOUNDS } from '../src/config.ts';
@@ -64,4 +64,7 @@ for (let cj = Math.floor(j0 / CHUNK); cj <= Math.floor(j1 / CHUNK); cj++) {
     await new Promise((r) => setTimeout(r, 2000)); // politesse envers les serveurs Overpass
   }
 }
-console.log(`${n} tuiles écrites dans public/tiles/osm/`);
+// Index des tuiles disponibles (utilisé par la grande carte).
+const names = (await readdir(OUT)).filter((f) => /^-?\d+_-?\d+\.json$/.test(f)).map((f) => f.slice(0, -5)).sort();
+await writeFile(new URL('index.json', OUT), JSON.stringify(names));
+console.log(`${n} tuiles écrites dans public/tiles/osm/ (${names.length} au total)`);

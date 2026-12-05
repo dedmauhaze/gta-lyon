@@ -7,6 +7,7 @@ import { Input } from './game/input.ts';
 import { ChaseCamera } from './game/camera.ts';
 import { EngineAudio } from './game/engineAudio.ts';
 import { Minimap } from './ui/minimap.ts';
+import { BigMap } from './ui/bigmap.ts';
 import { nightFactor } from './render/materials.ts';
 import { PhotoMesh } from './photomesh/photomesh.ts';
 import { createBlobShadow } from './game/blobShadow.ts';
@@ -84,6 +85,8 @@ async function main() {
   const audio = new EngineAudio();
   const minimap = new Minimap($<HTMLCanvasElement>('minimap'));
   tiles.onTileChange = () => minimap.sync([...tiles.tiles.values()]);
+  const bigmap = new BigMap(document.body);
+  $('minimap').addEventListener('click', () => { if (started) bigmap.toggle(true); });
 
   // ----- Chargement initial -------------------------------------------------
   let spawned = false;
@@ -194,11 +197,13 @@ async function main() {
     }
     if (input.hit('KeyM')) { audio.toggleMute(); toast(audio.muted ? 'Son coupé' : 'Son activé'); }
     if (input.hit('KeyH')) { const h = $('help'); h.hidden = !h.hidden; }
+    if (input.hit('Tab') && started) bigmap.toggle();
+    if (input.hit('Escape') && bigmap.open) bigmap.toggle(false);
     input.endFrame();
 
     // Physique à pas fixe ; on gèle tant que le sol n'est pas chargé sous la voiture.
     const groundReady = tiles.isNearReady(pos.x, pos.z);
-    if (started && groundReady) {
+    if (started && groundReady && !bigmap.open) {
       acc += dt;
       let steps = 0;
       while (acc >= FIXED_DT && steps < 4) {
@@ -237,6 +242,8 @@ async function main() {
       speedEl.textContent = String(Math.round(Math.abs(car.speed) * 3.6));
       const fwd = new THREE.Vector3(0, 0, 1).applyQuaternion(q);
       minimap.draw(p.x, p.z, Math.atan2(fwd.x, fwd.z));
+      bigmap.setPlayer(p.x, p.z, Math.atan2(fwd.x, fwd.z));
+      bigmap.draw();
       const st = tiles.stats();
       infoEl.textContent = `${Math.round(fps)} i/s · ${r.backendName}\n` +
         `tuiles ${st.tiles} (+${st.pending + st.queued}) · ${(st.tris / 1e6).toFixed(2)} M tri\n` +
