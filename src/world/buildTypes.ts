@@ -21,6 +21,8 @@ export interface BuiltTile {
   rails: GeomArrays | null;
   /** Arbres : [x, y, z, échelle] × n. */
   trees: Float32Array;
+  /** Mobilier urbain (proche uniquement) : [x, y, z, cap, type] × n. */
+  props: Float32Array;
   /** Collisions (proche uniquement) : un seul maillage statique fusionné. */
   collider: { position: Float32Array; index: Uint32Array } | null;
   ortho: ImageBitmap | null;

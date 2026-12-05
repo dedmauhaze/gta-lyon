@@ -4,6 +4,7 @@ import { FAR_RADIUS, NEAR_RADIUS, WORLD_BOUNDS } from '../config.ts';
 import { lonLatToLocal, tileKey, tileOf } from '../geo.ts';
 import type { BuiltTile, GeomArrays } from './buildTypes.ts';
 import type { WorkerRequest, WorkerResponse } from './tileWorker.ts';
+import { createPropGeometries, createPropMaterials } from '../render/props.ts';
 import {
   createBuildingMaterial, createRailMaterial, createRoadMaterial, createTerrainMaterial, createTreeGeometry,
   createTreeMaterial, createWaterMaterial, hybrid,
@@ -65,6 +66,8 @@ export class TileManager {
   private readonly railMat = createRailMaterial();
   private readonly treeGeo = createTreeGeometry();
   private readonly treeMat = createTreeMaterial();
+  private readonly propGeos = createPropGeometries();
+  private readonly propMats = createPropMaterials();
   /** Appelé quand une tuile change (minicarte, apparition). */
   onTileChange: (() => void) | null = null;
   errors = 0;
@@ -239,6 +242,32 @@ export class TileManager {
       group.add(inst);
     }
 
+    // Mobilier urbain : un InstancedMesh par type.
+    const nProps = data.props.length / 5;
+    if (nProps) {
+      const counts = [0, 0, 0, 0];
+      for (let k = 0; k < nProps; k++) counts[data.props[k * 5 + 4]]++;
+      const mtx = new THREE.Matrix4(), q = new THREE.Quaternion(), one = new THREE.Vector3(1, 1, 1), p = new THREE.Vector3();
+      const up = new THREE.Vector3(0, 1, 0);
+      this.propGeos.forEach((geo, type) => {
+        if (!counts[type]) return;
+        const inst = new THREE.InstancedMesh(geo, this.propMats, counts[type]);
+        let n = 0;
+        for (let k = 0; k < nProps; k++) {
+          const o = k * 5;
+          if (data.props[o + 4] !== type) continue;
+          q.setFromAxisAngle(up, data.props[o + 3]);
+          p.set(data.props[o], data.props[o + 1], data.props[o + 2]);
+          inst.setMatrixAt(n++, mtx.compose(p, q, one));
+        }
+        inst.castShadow = type !== 1;
+        inst.receiveShadow = true;
+        inst.computeBoundingSphere();
+        inst.name = 'props';
+        group.add(inst);
+      });
+    }
+
     let collider: RAPIER.Collider | null = null;
     if (data.collider && data.collider.index.length) {
       const desc = this.rapier.ColliderDesc.trimesh(data.collider.position, data.collider.index)
@@ -258,6 +287,8 @@ export class TileManager {
       const m = t.group.getObjectByName(name) as THREE.Mesh | undefined;
       if (m) { m.geometry.dispose(); t.group.remove(m); }
     }
+    // Mobilier (géométries partagées : on ne libère que les instances).
+    for (const o of t.group.children.filter((c) => c.name === 'props')) { (o as THREE.InstancedMesh).dispose(); t.group.remove(o); }
     t.lod = 'far';
   }
 

@@ -4,7 +4,7 @@ import { loadTileData } from '../data/source.ts';
 import { fetchHeights, fetchPointHeight, orthoUrl } from '../data/terrain.ts';
 import { ROAD_CLASS } from '../data/types.ts';
 import {
-  buildBuildings, buildRails, carveRoads, buildRoads, buildTerrain, buildTrees, buildWater, carveWater, ColliderAcc, computeWater,
+  buildBuildings, buildProps, buildRails, carveRoads, buildRoads, buildTerrain, buildTrees, buildWater, carveWater, ColliderAcc, computeWater,
   type BridgeEnds,
 } from './build.ts';
 import type { BuiltTile, GeomArrays } from './buildTypes.ts';
@@ -80,6 +80,7 @@ async function build(i: number, j: number, lod: 'near' | 'far'): Promise<BuiltTi
     rails,
     water: buildWater(water),
     trees: buildTrees(data.trees, grid),
+    props: near ? buildProps(data.roads, data.buildings, grid) : new Float32Array(0),
     collider: collider ? collider.toArrays() : null,
     ortho,
     map,
@@ -96,7 +97,7 @@ function transferables(t: BuiltTile): Transferable[] {
   }
   if (t.collider) out.push(t.collider.position.buffer, t.collider.index.buffer);
   if (t.ortho) out.push(t.ortho);
-  out.push(t.trees.buffer, t.spawns.buffer);
+  out.push(t.trees.buffer, t.props.buffer, t.spawns.buffer);
   return out;
 }
 

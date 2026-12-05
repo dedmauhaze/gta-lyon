@@ -637,3 +637,104 @@ export class ColliderAcc {
     return { position: new Float32Array(this.pos), index: new Uint32Array(this.idx) };
   }
 }
+
+// ---------------------------------------------------------------------------
+// Mobilier urbain (LOD proche) : lampadaires, potelets, feux tricolores, bancs.
+// ---------------------------------------------------------------------------
+
+export const PROP = { lamp: 0, bollard: 1, signal: 2, bench: 3 } as const;
+
+/** Grille grossière des emprises de bâtiments, pour ne rien poser dans un immeuble. */
+function buildingIndex(list: BuildingData[], cell = 16) {
+  const map = new Map<string, number[]>();
+  list.forEach((b, i) => {
+    let x0 = Infinity, x1 = -Infinity, z0 = Infinity, z1 = -Infinity;
+    for (let k = 0; k < b.pts.length; k += 2) { x0 = Math.min(x0, b.pts[k]); x1 = Math.max(x1, b.pts[k]); z0 = Math.min(z0, b.pts[k + 1]); z1 = Math.max(z1, b.pts[k + 1]); }
+    for (let cx = Math.floor(x0 / cell); cx <= Math.floor(x1 / cell); cx++) for (let cz = Math.floor(z0 / cell); cz <= Math.floor(z1 / cell); cz++) {
+      const key = cx + ',' + cz;
+      (map.get(key) ?? map.set(key, []).get(key)!).push(i);
+    }
+  });
+  return (x: number, z: number, margin = 0.6) => {
+    const ids = map.get(Math.floor(x / cell) + ',' + Math.floor(z / cell));
+    if (!ids) return false;
+    for (const i of ids) {
+      const r = list[i].pts;
+      if (pointInPolygon(x, z, r) || pointInPolygon(x + margin, z, r) || pointInPolygon(x - margin, z, r)
+        || pointInPolygon(x, z + margin, r) || pointInPolygon(x, z - margin, r)) return true;
+    }
+    return false;
+  };
+}
+
+/** Instances [x, y, z, cap, type] × n. */
+export function buildProps(roads: RoadData[], buildings: BuildingData[], g: HeightGrid): Float32Array {
+  const out: number[] = [];
+  const inBuilding = buildingIndex(buildings);
+  const put = (x: number, z: number, yaw: number, type: number) => {
+    if (inBuilding(x, z)) return;
+    out.push(x, sampleHeight(g, x, z), z, yaw, type);
+  };
+  // Carrefours : sommets partagés par au moins deux voies principales (jusqu'aux rues tertiaires).
+  const nodes = new Map<string, Set<number>>();
+  const ekey = (x: number, z: number) => Math.round(x * 2) + ',' + Math.round(z * 2);
+  roads.forEach((r, ri) => {
+    if (r.b || r.c < ROAD_CLASS.primary || r.c > ROAD_CLASS.tertiary) return;
+    for (let k = 0; k < r.pts.length; k += 2) { const key = ekey(r.pts[k], r.pts[k + 1]); (nodes.get(key) ?? nodes.set(key, new Set()).get(key)!).add(ri); }
+  });
+  roads.forEach((r, ri) => {
+    if (r.b || r.c < ROAD_CLASS.primary || r.c > ROAD_CLASS.residential) return;
+    const p = r.pts;
+    const off = r.w / 2 + 0.55; // en bord de trottoir, côté chaussée
+    const lampStep = r.c <= ROAD_CLASS.secondary ? 24 : 30;
+    const rnd = (k: number) => hash01(ri * 7919 + k * 104729);
+    const bollards = r.c >= ROAD_CLASS.tertiary && rnd(1) < 0.45;
+    let dist = rnd(2) * lampStep, next = dist, nextBench = 18 + rnd(3) * 30, nextBol = 3;
+    for (let k = 2; k < p.length; k += 2) {
+      const ax = p[k - 2], az = p[k - 1], bx = p[k], bz = p[k + 1];
+      const len = Math.hypot(bx - ax, bz - az);
+      if (len < 0.01) continue;
+      const tx = (bx - ax) / len, tz = (bz - az) / len, nx = -tz, nz = tx;
+      const yaw = Math.atan2(tx, tz);
+      while (next <= dist + len) {
+        const t = next - dist, x = ax + tx * t, z = az + tz * t;
+        const side = Math.floor(next / lampStep) % 2 ? 1 : -1;
+        put(x + nx * off * side, z + nz * off * side, yaw + (side > 0 ? Math.PI / 2 : -Math.PI / 2), PROP.lamp);
+        next += lampStep;
+      }
+      while (nextBench <= dist + len) {
+        const t = nextBench - dist, x = ax + tx * t, z = az + tz * t, o = r.w / 2 + SIDEWALK - 0.6;
+        const side = rnd(nextBench) < 0.5 ? 1 : -1;
+        if (r.c <= ROAD_CLASS.tertiary) put(x + nx * o * side, z + nz * o * side, yaw + (side > 0 ? -Math.PI / 2 : Math.PI / 2), PROP.bench);
+        nextBench += 45 + rnd(nextBench + 1) * 40;
+      }
+      if (bollards) {
+        while (nextBol <= dist + len) {
+          const t = nextBol - dist, x = ax + tx * t, z = az + tz * t, o = r.w / 2 + 0.3;
+          put(x + nx * o, z + nz * o, yaw, PROP.bollard);
+          put(x - nx * o, z - nz * o, yaw, PROP.bollard);
+          nextBol += 1.7;
+        }
+      } else nextBol = dist + len;
+      dist += len;
+    }
+    // Feux tricolores aux carrefours des grands axes, à droite avant la ligne d'arrêt (chaque approche).
+    if (r.c <= ROAD_CLASS.secondary) {
+      const n = p.length / 2;
+      for (let k = 0; k < n; k++) {
+        if ((nodes.get(ekey(p[k * 2], p[k * 2 + 1]))?.size ?? 0) < 2) continue;
+        for (const kk of [k - 1, k + 1]) {
+          if (kk < 0 || kk >= n || (r.o && kk > k)) continue;
+          const ex = p[k * 2], ez = p[k * 2 + 1];
+          let dx = ex - p[kk * 2], dz = ez - p[kk * 2 + 1];
+          const l = Math.hypot(dx, dz);
+          if (l < 10) continue;
+          dx /= l; dz /= l;
+          const a = 9, b = r.w / 2 + 0.6;
+          put(ex - dx * a - dz * b, ez - dz * a + dx * b, Math.atan2(-dx, -dz), PROP.signal);
+        }
+      }
+    }
+  });
+  return new Float32Array(out);
+}
