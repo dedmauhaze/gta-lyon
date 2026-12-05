@@ -11,7 +11,9 @@ const WHEELS: [number, number, number][] = [
 const MASS = 1350;
 const MAX_FORCE = 9000;
 const MAX_SPEED = 52; // m/s ≈ 187 km/h
-const BRAKE = 85;
+const BRAKE = 120;
+/** Décélération visée au freinage franc (m/s²), complétée par une aide si les pneus n'y suffisent pas. */
+const BRAKE_DECEL = 9;
 
 export interface CarVisual {
   root: THREE.Group;
@@ -211,12 +213,12 @@ export class Car {
   braking = false;
 
   constructor(private world: RAPIER.World, R: typeof RAPIER, scene: THREE.Scene) {
-    const bodyDesc = R.RigidBodyDesc.dynamic().setLinearDamping(0.05).setAngularDamping(0.4).setCanSleep(false).setCcdEnabled(true);
+    const bodyDesc = R.RigidBodyDesc.dynamic().setLinearDamping(0.05).setAngularDamping(1.2).setCanSleep(false).setCcdEnabled(true);
     this.body = world.createRigidBody(bodyDesc);
     const col = R.ColliderDesc.cuboid(0.88, 0.36, 2.2)
       .setTranslation(0, 0.02, 0)
       .setFriction(0.3)
-      .setMassProperties(MASS, { x: 0, y: -0.25, z: 0.05 }, { x: 2100, y: 2300, z: 520 }, { x: 0, y: 0, z: 0, w: 1 });
+      .setMassProperties(MASS, { x: 0, y: -0.42, z: 0.05 }, { x: 2100, y: 2300, z: 520 }, { x: 0, y: 0, z: 0, w: 1 });
     world.createCollider(col, this.body);
 
     this.controller = world.createVehicleController(this.body);
@@ -230,7 +232,7 @@ export class Car {
       this.controller.setWheelMaxSuspensionForce(k, 60000);
       this.controller.setWheelMaxSuspensionTravel(k, 0.25);
       this.controller.setWheelFrictionSlip(k, k < 2 ? 2.6 : 2.4);
-      this.controller.setWheelSideFrictionStiffness(k, 1.0);
+      this.controller.setWheelSideFrictionStiffness(k, k < 2 ? 1.3 : 1.6);
     });
 
     this.visual = buildCarVisual();
@@ -258,9 +260,9 @@ export class Car {
     const throttle = input.throttle; // -1..1
 
     // Direction progressive, moins braquée à haute vitesse.
-    const maxSteer = THREE.MathUtils.lerp(0.62, 0.13, Math.min(Math.abs(v) / 38, 1));
+    const maxSteer = THREE.MathUtils.lerp(0.6, 0.17, Math.min(Math.abs(v) / 32, 1));
     const target = input.steer * maxSteer;
-    this.steer += (target - this.steer) * Math.min(1, dt * (input.steer === 0 ? 7 : 4.5));
+    this.steer += (target - this.steer) * Math.min(1, dt * (input.steer === 0 ? 10 : 7));
 
     let engine = 0, brake = 0;
     if (throttle > 0) {
@@ -270,7 +272,17 @@ export class Car {
       if (v > 0.8) brake = BRAKE * -throttle;
       else engine = MAX_FORCE * 0.45 * throttle * Math.max(0, 1 - (-v / 14) ** 2);
     } else {
-      brake = 1.2; // frein moteur
+      brake = 7; // frein moteur : la voiture ralentit franchement quand on lâche l'accélérateur
+    }
+    // Aide au freinage : complète les freins pour atteindre BRAKE_DECEL (sinon arrêt trop long).
+    const braking = (throttle < 0 && v > 0.8) || (throttle > 0 && v < -0.8);
+    if (braking && Math.abs(v) > 0.5 && this.grounded()) {
+      const lv = this.body.linvel();
+      const sp = Math.hypot(lv.x, lv.z);
+      if (sp > 0.5) {
+        const dv = Math.min(sp, BRAKE_DECEL * 0.6 * Math.abs(throttle) * dt);
+        this.body.applyImpulse({ x: (-lv.x / sp) * dv * MASS, y: 0, z: (-lv.z / sp) * dv * MASS }, true);
+      }
     }
     this.braking = brake > 2 || input.handbrake;
 
@@ -292,6 +304,10 @@ export class Car {
     this.rpm += (Math.min(6800, targetRpm) - this.rpm) * Math.min(1, dt * 6);
   }
 
+  private grounded(): boolean {
+    for (let k = 0; k < 4; k++) if (this.controller.wheelIsInContact(k)) return true;
+    return false;
+  }
   /** À appeler juste avant world.step(). */
   updatePhysics(dt: number) {
     this.controller.updateVehicle(dt);
