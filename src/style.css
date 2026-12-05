@@ -95,9 +95,79 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: var(--bg); }
 }
 #credits a { color: inherit; }
 
+/* ----- Missions ----- */
+#mission-obj {
+  position: absolute; left: 20px; top: 62px; max-width: min(420px, 60vw); background: var(--panel);
+  border-left: 3px solid #ffc94a; padding: 8px 14px; border-radius: 8px; text-shadow: 0 1px 4px rgba(0, 0, 0, 0.6);
+}
+#mission-obj small { display: block; font-size: 11px; letter-spacing: 0.08em; text-transform: uppercase; color: #ffc94a; font-weight: 700; }
+#mission-obj b { font-size: 15px; font-weight: 600; }
+#mission-card {
+  position: absolute; left: 50%; bottom: 34px; transform: translateX(-50%); width: min(560px, calc(100vw - 32px));
+  max-height: min(52vh, 420px); overflow: auto; pointer-events: auto; background: rgba(14, 16, 20, 0.88);
+  border-radius: 14px; padding: 18px 22px 16px; box-shadow: 0 12px 40px rgba(0, 0, 0, 0.5);
+  border-top: 4px solid #ffc94a; animation: mc-in 0.35s ease-out; backdrop-filter: blur(6px);
+}
+#mission-card.mc-secret { border-top-color: #7fd8ff; }
+#mission-card.mc-done { border-top-color: #8be38b; }
+#mission-card small { font-size: 11px; letter-spacing: 0.08em; text-transform: uppercase; font-weight: 700; color: #ffc94a; }
+#mission-card.mc-secret small { color: #7fd8ff; }
+#mission-card.mc-done small { color: #8be38b; }
+#mission-card h2 { margin: 4px 0 8px; font-size: 22px; line-height: 1.2; }
+#mission-card p { margin: 0 0 10px; font-size: 14.5px; line-height: 1.55; color: #dcdfe3; }
+#mission-card button, #journal button {
+  font: inherit; font-weight: 700; font-size: 14px; border: 0; border-radius: 999px; padding: 8px 18px; cursor: pointer;
+  background: #ffc94a; color: #1a1408;
+}
+#mission-card button { float: right; margin-top: 4px; }
+#mission-card button:hover, #journal button:hover { filter: brightness(1.08); }
+#mission-card button:focus-visible, #journal button:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
+#mission-card kbd, #journal kbd { font: 600 11px system-ui, sans-serif; border: 1px solid currentColor; border-radius: 4px; padding: 0 4px; opacity: 0.7; }
+@keyframes mc-in { from { opacity: 0; transform: translate(-50%, 16px); } }
+
+#journal {
+  position: absolute; right: 16px; top: 16px; bottom: 16px; width: min(460px, calc(100vw - 32px)); overflow: auto;
+  pointer-events: auto; background: rgba(14, 16, 20, 0.93); border-radius: 14px; padding: 0 20px 16px;
+  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.5); z-index: 8; backdrop-filter: blur(6px);
+}
+#journal header {
+  position: sticky; top: 0; display: flex; justify-content: space-between; align-items: center; padding: 16px 0 10px;
+  background: inherit; font-size: 20px; letter-spacing: 0.04em;
+}
+#journal header .close { background: rgba(255, 255, 255, 0.1); color: #fff; width: 36px; height: 36px; padding: 0; }
+#journal h3 { font-size: 13px; text-transform: uppercase; letter-spacing: 0.1em; color: var(--muted); margin: 14px 0 4px; display: flex; justify-content: space-between; }
+#journal h3 span { color: #ffc94a; }
+#journal .lead { margin: 0 0 10px; font-size: 12.5px; color: #8d959e; }
+#journal ol, #journal ul { list-style: none; margin: 0; padding: 0; }
+#journal ol li {
+  display: grid; grid-template-columns: 34px 1fr auto; gap: 10px; align-items: start; padding: 10px 0;
+  border-top: 1px solid rgba(255, 255, 255, 0.07);
+}
+#journal ol li .num {
+  width: 30px; height: 30px; border-radius: 50%; background: #ffc94a; color: #1a1408; font-weight: 800; font-size: 12px;
+  display: grid; place-items: center;
+}
+#journal ol li.done .num { background: #8be38b; }
+#journal ol li.on { background: rgba(255, 201, 74, 0.08); border-radius: 10px; padding: 10px 8px; }
+#journal ol li b { font-size: 15px; }
+#journal ol li small { display: block; color: #8d959e; font-size: 12px; margin-top: 2px; }
+#journal ol li p { margin: 4px 0 0; font-size: 13px; color: #c3c8ce; line-height: 1.45; }
+#journal .act { display: flex; flex-direction: column; gap: 6px; }
+#journal .act button { padding: 6px 14px; font-size: 13px; }
+#journal button.ghost { background: rgba(255, 255, 255, 0.1); color: #f3f1ec; }
+#journal .secrets { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+#journal .secrets li { font-size: 13px; padding: 6px 8px; border-radius: 8px; background: rgba(255, 255, 255, 0.04); color: #7b838c; }
+#journal .secrets li.found { color: #7fd8ff; background: rgba(127, 216, 255, 0.08); }
+#journal footer { margin-top: 16px; display: flex; justify-content: space-between; align-items: center; gap: 10px; font-size: 12px; color: #8d959e; flex-wrap: wrap; }
+
 @media (max-width: 640px) {
   #minimap { width: 130px; height: 130px; left: 12px; bottom: 28px; }
   #speed { font-size: 40px; }
   #help { display: none; }
+  #mission-obj { left: 12px; top: 10px; max-width: calc(100vw - 150px); }
+  #mission-obj b { font-size: 13px; }
+  #mission-card { bottom: 170px; padding: 14px 16px 12px; }
+  #mission-card h2 { font-size: 18px; }
+  #journal .secrets { grid-template-columns: 1fr; }
   #bigmap .bm-top span, #bigmap .bm-legend { display: none; }
 }

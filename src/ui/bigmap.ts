@@ -1,6 +1,7 @@
 import { TILE_SIZE } from '../config.ts';
 import type { TileData } from '../data/types.ts';
 import { Router } from './router.ts';
+import type { MapMarker } from '../missions/missions.ts';
 
 /** Échelle des images pré-rendues (px par mètre) ; au-delà de DETAIL_ZOOM on redessine en vectoriel. */
 const BASE_PX_PER_M = 0.35;
@@ -38,6 +39,8 @@ export class BigMap {
   /** Repère placé par le joueur et itinéraire calculé jusqu'à lui. */
   waypoint: { x: number; z: number } | null = null;
   route: number[] | null = null;
+  /** Repères de missions (départs de chapitres, lieux secrets découverts). */
+  markers: MapMarker[] = [];
   private routeAge = 0;
   private clearBtn!: HTMLButtonElement;
 
@@ -192,11 +195,11 @@ export class BigMap {
     this.dirty = true;
   }
 
-  /** Charge une fois toutes les tuiles précalculées (index.json). */
-  private load(): Promise<void> {
+  /** Charge une fois toutes les tuiles précalculées (index.json) ; aussi appelé pour préparer le GPS. */
+  load(): Promise<void> {
     if (this.loading) return this.loading;
     const status = this.root.querySelector<HTMLElement>('.bm-status')!;
-    status.hidden = false;
+    status.hidden = !this.open;
     this.loading = (async () => {
       try {
         const names: string[] = await (await fetch('/tiles/osm/index.json')).json();
@@ -305,6 +308,7 @@ export class BigMap {
       g.strokeStyle = '#c45cff'; g.lineWidth = 5;
       g.stroke();
     }
+    for (const m of this.markers) if (m.kind !== 'hint') drawMarker(g, m, sx(m.x), sy(m.z), 11);
     if (this.waypoint) drawPin(g, sx(this.waypoint.x), sy(this.waypoint.z));
     // Joueur : flèche orientée selon le cap (nord en haut, +z vers le bas de l'écran).
     const px = sx(this.player.x), py = sy(this.player.z);
@@ -343,6 +347,32 @@ function distToPolyline(p: number[], x: number, z: number): number {
     best = Math.min(best, Math.hypot(x - ax - dx * t, z - az - dz * t));
   }
   return best;
+}
+
+/** Repère de mission : cercle jaune numéroté (chapitre), étoile (secret découvert), « ? » (secret proche). */
+export function drawMarker(g: CanvasRenderingContext2D, m: MapMarker, x: number, y: number, r: number) {
+  g.save();
+  g.translate(x, y);
+  g.lineWidth = 2;
+  g.strokeStyle = 'rgba(0,0,0,0.8)';
+  g.textAlign = 'center';
+  g.textBaseline = 'middle';
+  if (m.kind === 'secret') {
+    g.fillStyle = '#7fd8ff';
+    g.beginPath();
+    for (let k = 0; k < 10; k++) {
+      const a = (k * Math.PI) / 5 - Math.PI / 2, rr = k % 2 ? r * 0.45 : r;
+      (k ? g.lineTo : g.moveTo).call(g, Math.cos(a) * rr, Math.sin(a) * rr);
+    }
+    g.closePath(); g.stroke(); g.fill();
+  } else {
+    g.fillStyle = m.kind === 'story' ? '#ffc94a' : 'rgba(127, 216, 255, 0.9)';
+    g.beginPath(); g.arc(0, 0, r, 0, Math.PI * 2); g.stroke(); g.fill();
+    g.fillStyle = '#1a1408';
+    g.font = `800 ${Math.round(r * (m.kind === 'hint' ? 1.3 : 0.95))}px system-ui, sans-serif`;
+    g.fillText(m.kind === 'hint' ? '?' : (m.label ?? ''), 0, 0.5);
+  }
+  g.restore();
 }
 
 /** Épingle de destination. */
