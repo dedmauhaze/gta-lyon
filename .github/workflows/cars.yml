@@ -1,6 +1,12 @@
 name: Voitures PNJ (Sketchfab)
 
 on:
+  # Sans liste d'UID (scripts/sketchfab-cars.txt vide) : recherche de candidats ; sinon téléchargement.
+  push:
+    paths:
+      - scripts/sketchfab.py
+      - scripts/sketchfab-cars.txt
+      - .github/workflows/cars.yml
   workflow_dispatch:
     inputs:
       mode:
@@ -20,24 +26,30 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
+      - name: Mode
+        id: m
+        run: |
+          U="${{ inputs.uids }}"; [ -z "$U" ] && U="$(grep -v '^#' scripts/sketchfab-cars.txt 2>/dev/null | awk '{print $1}' | tr '\n' ' ')"
+          M="${{ inputs.mode }}"; [ -z "$M" ] && { [ -n "${U// /}" ] && M=fetch || M=search; }
+          echo "mode=$M" >> "$GITHUB_OUTPUT"; echo "uids=$U" >> "$GITHUB_OUTPUT"
       - uses: actions/setup-python@v5
         with:
           python-version: '3.13'
       - name: Recherche de candidats
-        if: inputs.mode == 'search'
+        if: steps.m.outputs.mode == 'search'
         run: python scripts/sketchfab.py search /tmp/candidates
       - uses: actions/upload-artifact@v4
-        if: inputs.mode == 'search'
+        if: steps.m.outputs.mode == 'search'
         with:
           name: candidates
           path: /tmp/candidates
       - name: Téléchargement
-        if: inputs.mode == 'fetch'
+        if: steps.m.outputs.mode == 'fetch'
         env:
           SKETCHFAB_TOKEN: ${{ secrets.SKETCHFAB_TOKEN }}
-        run: python scripts/sketchfab.py fetch /tmp/sf ${{ inputs.uids }}
+        run: python scripts/sketchfab.py fetch /tmp/sf ${{ steps.m.outputs.uids }}
       - uses: actions/upload-artifact@v4
-        if: inputs.mode == 'fetch'
+        if: steps.m.outputs.mode == 'fetch'
         with:
           name: sketchfab-raw
           path: /tmp/sf
