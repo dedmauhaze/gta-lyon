@@ -32,4 +32,6 @@ export interface BuiltTile {
   map: { roads: { pts: Float32Array; w: number; c: number }[]; water: Float32Array[]; buildings: Float32Array[] };
   /** Points de route carrossables pour (ré)apparaître : [x, y, z, cap] × n. */
   spawns: Float32Array;
+  /** Proche : réseau de circulation (axes des voies) et passages piétons [x, z, ux, uz, demi-largeur] × n. */
+  traffic: { roads: { pts: Float32Array; ys: Float32Array; w: number; c: number; o: number; b: number }[]; zebras: Float32Array } | null;
 }
