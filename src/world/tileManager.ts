@@ -4,7 +4,7 @@ import { FAR_RADIUS, NEAR_RADIUS, WORLD_BOUNDS } from '../config.ts';
 import { lonLatToLocal, tileKey, tileOf } from '../geo.ts';
 import type { BuiltTile, GeomArrays } from './buildTypes.ts';
 import type { WorkerRequest, WorkerResponse } from './tileWorker.ts';
-import { createParkedCarMaterial, createPropGeometries, createPropMaterials } from '../render/props.ts';
+import { createParkedCarGeometries, createParkedCarMaterial, createPropGeometries, createPropMaterials } from '../render/props.ts';
 
 /** Type de mobilier « voiture garée » (PROP.car côté construction). */
 const CAR_TYPE = 4;
@@ -70,6 +70,7 @@ export class TileManager {
   private readonly treeGeos = Array.from({ length: TREE_VARIANTS }, (_, v) => createTreeGeometry(v));
   private readonly treeMat = createTreeMaterial();
   private readonly propGeos = createPropGeometries();
+  private readonly carGeos = createParkedCarGeometries();
   private readonly propMats = createPropMaterials();
   private readonly carMat = createParkedCarMaterial();
   /** Appelé quand une tuile change (minicarte, apparition). */
@@ -273,21 +274,30 @@ export class TileManager {
       const up = new THREE.Vector3(0, 1, 0);
       this.propGeos.forEach((geo, type) => {
         if (!counts[type]) return;
-        const inst = new THREE.InstancedMesh(geo, type === CAR_TYPE ? this.carMat : this.propMats, counts[type]);
-        let n = 0;
-        for (let k = 0; k < nProps; k++) {
-          const o = k * 5;
-          if (data.props[o + 4] !== type) continue;
-          q.setFromAxisAngle(up, data.props[o + 3]);
-          p.set(data.props[o], data.props[o + 1], data.props[o + 2]);
-          inst.setMatrixAt(n, mtx.compose(p, q, one));
-          n++;
+        // Voitures : un gabarit par véhicule (citadine, berline, SUV), tiré par position.
+        const variants = type === CAR_TYPE ? this.carGeos.length : 1;
+        const variantOf = (o: number) => type === CAR_TYPE
+          ? Math.floor(Math.abs(Math.sin(data.props[o] * 5.31 + data.props[o + 2] * 2.77) * 7919.3) % 1 * variants) : 0;
+        for (let v = 0; v < variants; v++) {
+          let cnt = 0;
+          for (let k = 0; k < nProps; k++) if (data.props[k * 5 + 4] === type && variantOf(k * 5) === v) cnt++;
+          if (!cnt) continue;
+          const vgeo = type === CAR_TYPE ? this.carGeos[v] : geo;
+          const inst = new THREE.InstancedMesh(vgeo, type === CAR_TYPE ? this.carMat : this.propMats, cnt);
+          let n = 0;
+          for (let k = 0; k < nProps; k++) {
+            const o = k * 5;
+            if (data.props[o + 4] !== type || variantOf(o) !== v) continue;
+            q.setFromAxisAngle(up, data.props[o + 3]);
+            p.set(data.props[o], data.props[o + 1], data.props[o + 2]);
+            inst.setMatrixAt(n++, mtx.compose(p, q, one));
+          }
+          inst.castShadow = type !== 1;
+          inst.receiveShadow = true;
+          inst.computeBoundingSphere();
+          inst.name = 'props';
+          group.add(inst);
         }
-        inst.castShadow = type !== 1;
-        inst.receiveShadow = true;
-        inst.computeBoundingSphere();
-        inst.name = 'props';
-        group.add(inst);
       });
     }
 
