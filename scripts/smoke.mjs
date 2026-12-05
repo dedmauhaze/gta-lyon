@@ -80,6 +80,7 @@ try {
     ['16-confluence', -1280, 1920, 9, 0.2],
     ['17-brotteaux', 1240, -1130, 8, 0.18],
     ['18-tete-d-or', 1630, -2020, 10, 0.25],
+    ['18b-parc-tete-d-or', 1700, -2350, 40, 0.55],
     ['19-bellecour-rue', 60, 40, 7, 0.15],
     // Ponts (raccords tablier / quais).
     ['20-pont-bonaparte', -404, -67, 9, 0.22],
