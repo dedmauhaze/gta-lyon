@@ -718,6 +718,41 @@ export function buildRoads(
           addFace(geo, side > 0 ? top : [top[3], top[2], top[1], top[0]], stone, sideInfo);
         }
       }
+      // Piles en pierre avec avant-becs, à intervalles réguliers sur toute la longueur de l'ouvrage (calés sur
+      // les extrémités complètes du pont : mêmes positions d'une tuile à l'autre), seulement dans l'eau.
+      if (road.e) {
+        const [ex0, ez0, ex1, ez1] = road.e;
+        const L = Math.hypot(ex1 - ex0, ez1 - ez0);
+        const spans = Math.max(1, Math.round(L / 42));
+        const sp = L / spans;
+        const along = (x: number, z: number) => ((x - ex0) * (ex1 - ex0) + (z - ez0) * (ez1 - ez0)) / (L || 1);
+        const wl = outOf(1), wr = outOf(-1);
+        for (let k = 1; k < n; k++) {
+          const s0 = along(pts[(k - 1) * 2], pts[(k - 1) * 2 + 1]), s1 = along(pts[k * 2], pts[k * 2 + 1]);
+          for (let q = 1; q < spans; q++) {
+            const sq = q * sp;
+            if ((sq - s0) * (sq - s1) > 0 || s0 === s1) continue;
+            const f = (sq - s0) / (s1 - s0);
+            const cx = pts[(k - 1) * 2] + (pts[k * 2] - pts[(k - 1) * 2]) * f, cz = pts[(k - 1) * 2 + 1] + (pts[k * 2 + 1] - pts[(k - 1) * 2 + 1]) * f;
+            if (!inWater(cx, cz)) continue;
+            const top = prof[k - 1] + (prof[k] - prof[k - 1]) * f + ASPHALT_Y - DECK;
+            const bot = Math.min(top - 2, terrainAt(cx, cz) - 1);
+            const tx = pts[k * 2] - pts[(k - 1) * 2], tz = pts[k * 2 + 1] - pts[(k - 1) * 2 + 1], tl = Math.hypot(tx, tz) || 1;
+            const ux = tx / tl, uz = tz / tl, nx = -uz, nz = ux; // u : le long du pont, n : en travers (gauche)
+            const T = 1.6, nose = 1.8;
+            // Contour : rectangle en travers du tablier, prolongé par une pointe de chaque côté (avant-becs).
+            const ring2: number[][] = [
+              [wl + 0.8 + nose, 0], [wl + 0.8, T], [-(wr + 0.8), T], [-(wr + 0.8) - nose, 0], [-(wr + 0.8), -T], [wl + 0.8, -T],
+            ];
+            const pt = (a: number[]) => [cx + nx * a[0] + ux * a[1], cz + nz * a[0] + uz * a[1]];
+            for (let e = 0; e < ring2.length; e++) {
+              const [ax, az] = pt(ring2[e]), [bx, bz] = pt(ring2[(e + 1) % ring2.length]);
+              const mx = (ax + bx) / 2 - cx, mz = (az + bz) / 2 - cz;
+              faceToward(geo, [[ax, bot, az], [bx, bot, bz], [bx, top, bz], [ax, top, az]], mx, mz, stone, sideInfo);
+            }
+          }
+        }
+      }
     }
 
     // Points d'apparition sur les voies carrossables (hors ponts).
