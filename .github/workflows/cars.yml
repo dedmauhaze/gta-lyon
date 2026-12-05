@@ -1,0 +1,58 @@
+name: Voitures PNJ (Sketchfab)
+
+on:
+  # Sans liste d'UID (scripts/sketchfab-cars.txt vide) : recherche de candidats ; sinon téléchargement.
+  push:
+    paths:
+      - scripts/sketchfab.py
+      - scripts/sketchfab_car.py
+      - scripts/sketchfab-cars.txt
+      - .github/workflows/cars.yml
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: search (candidats) ou fetch (téléchargement + conversion)
+        default: search
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  cars:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Mode
+        id: m
+        run: |
+          U="$(grep -v '^#' scripts/sketchfab-cars.txt 2>/dev/null | awk '{print $1}' | tr '\n' ' ')"
+          M="${{ inputs.mode }}"; [ -z "$M" ] && { [ -n "${U// /}" ] && M=fetch || M=search; }
+          echo "mode=$M" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Recherche de candidats
+        if: steps.m.outputs.mode == 'search'
+        run: |
+          pip install pillow
+          python scripts/sketchfab.py search /tmp/candidates
+          mkdir -p scripts/sketchfab-candidates && cp /tmp/candidates/sheet*.jpg /tmp/candidates/candidates.json scripts/sketchfab-candidates/
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add scripts/sketchfab-candidates
+          git diff --cached --quiet || git commit -m "Candidats Sketchfab (planches contact, temporaire)"
+          git pull --rebase origin "${GITHUB_REF_NAME}" && git push origin HEAD:"${GITHUB_REF_NAME}"
+      - name: Téléchargement et conversion
+        if: steps.m.outputs.mode == 'fetch'
+        env:
+          SKETCHFAB_TOKEN: ${{ secrets.SKETCHFAB_TOKEN }}
+        run: |
+          pip install bpy
+          python scripts/sketchfab.py fetch /tmp/sf scripts/sketchfab-cars.txt
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add public/models/traffic 2>/dev/null || true
+          git diff --cached --quiet || git commit -m "Voitures PNJ Sketchfab converties (CC BY, crédits dans models.json)"
+          git pull --rebase origin "${GITHUB_REF_NAME}" && git push origin HEAD:"${GITHUB_REF_NAME}"
