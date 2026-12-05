@@ -27,7 +27,7 @@ def search(out):
                 seen.add(m['uid'])
                 thumbs = sorted(m['thumbnails']['images'], key=lambda t: abs(t['width'] - 256))
                 rows.append({'uid': m['uid'], 'name': m['name'], 'user': m['user']['username'], 'faces': m['faceCount'],
-                             'likes': m['likeCount'], 'license': m['license']['slug'] if m.get('license') else lic,
+                             'likes': m['likeCount'], 'license': lic,
                              'url': m['viewerUrl'], 'thumb': thumbs[0]['url'] if thumbs else None, 'q': q})
     rows.sort(key=lambda r: -r['likes'])
     for i, r in enumerate(rows):
@@ -45,7 +45,7 @@ def fetch(out, uids):
     meta = []
     for uid in uids:
         m = json.loads(get(f'{API}/models/{uid}'))
-        lic = (m.get('license') or {}).get('slug')
+        L = m.get('license') or {}; lic = L.get('slug') or ('by' if L.get('label', '').startswith('CC Attribution') and 'NC' not in L.get('label', '') and 'ND' not in L.get('label', '') and 'SA' not in L.get('label', '') else L.get('label'))
         if lic not in OK_LICENSES or not m.get('isDownloadable'):
             print(f'{uid} ignoré : licence {lic}, téléchargeable {m.get("isDownloadable")}'); continue
         d = json.loads(get(f'{API}/models/{uid}/download', token))
