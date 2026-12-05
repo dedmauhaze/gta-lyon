@@ -288,11 +288,12 @@ export function createRoadMaterial(): THREE.MeshStandardNodeMaterial {
 // ---------------------------------------------------------------------------
 // Relief drapé de l'orthophoto
 // ---------------------------------------------------------------------------
-export function createTerrainMaterial(map: THREE.Texture | null): THREE.MeshStandardNodeMaterial {
+export function createTerrainMaterial(map: THREE.Texture | null, waterMask: THREE.Texture | null = null): THREE.MeshStandardNodeMaterial {
   const m = new THREE.MeshStandardNodeMaterial(map ? { map } : { color: 0x7a8a6a });
   m.roughness = 1;
   m.metalness = 0;
-  m.maskNode = nearMask();
+  // Sol découpé au contour exact du fleuve (les murs de quai prennent le relais jusqu'à l'eau).
+  m.maskNode = waterMask ? nearMask().and(texture(waterMask, uv()).r.lessThan(0.5)) : nearMask();
   if (map) {
     const p = positionWorld.xz;
     // L'orthophoto (≈ 25 cm/px) est floue de près et contient voitures, ombres et toits : elle ne sert qu'à

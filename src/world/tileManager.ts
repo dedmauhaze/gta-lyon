@@ -192,7 +192,15 @@ export class TileManager {
       texture.wrapS = texture.wrapT = THREE.ClampToEdgeWrapping;
       texture.needsUpdate = true;
     }
-    const terrainMat = createTerrainMaterial(texture);
+    let maskTex: THREE.DataTexture | null = null;
+    if (data.waterMask) {
+      maskTex = new THREE.DataTexture(data.waterMask, 512, 512, THREE.RedFormat, THREE.UnsignedByteType);
+      maskTex.magFilter = maskTex.minFilter = THREE.LinearFilter;
+      maskTex.wrapS = maskTex.wrapT = THREE.ClampToEdgeWrapping;
+      maskTex.needsUpdate = true;
+    }
+    const terrainMat = createTerrainMaterial(texture, maskTex);
+    if (maskTex) terrainMat.userData.mask = maskTex;
     const terrain = new THREE.Mesh(toGeometry(data.terrain), terrainMat);
     terrain.receiveShadow = true;
     terrain.name = 'terrain';
@@ -299,6 +307,7 @@ export class TileManager {
       if ((o as THREE.Mesh).isMesh && !(o as THREE.InstancedMesh).isInstancedMesh) (o as THREE.Mesh).geometry.dispose();
       if ((o as THREE.InstancedMesh).isInstancedMesh) (o as THREE.InstancedMesh).dispose();
     });
+    (t.terrainMat.userData.mask as THREE.Texture | undefined)?.dispose();
     t.terrainMat.dispose();
     t.texture?.dispose();
     (t.data.ortho as ImageBitmap | null)?.close?.();

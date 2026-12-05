@@ -90,6 +90,60 @@ export function buildWater(water: WaterBody[]): GeomArrays | null {
   return geo.toArrays();
 }
 
+/**
+ * Relief d'affichage au bord de l'eau : les sommets dans le fleuve reprennent la hauteur de la berge voisine
+ * (le sol reste plat jusqu'au quai, sans rampe étirée) ; le shader découpe ensuite le sol au contour exact
+ * du fleuve grâce au masque (waterMask), et des murs de quai verticaux descendent jusqu'à l'eau.
+ */
+export function fillWet(g: HeightGrid, water: WaterBody[]): HeightGrid {
+  const n = g.n, wet = new Uint8Array(n * n);
+  for (const w of water) {
+    for (let r = 0; r < n; r++) for (let c = 0; c < n; c++) {
+      if (wet[r * n + c]) continue;
+      if (pointInPolygon(g.minX + c * g.step, g.minZ + r * g.step, w.ring)) wet[r * n + c] = 1;
+    }
+  }
+  const h = g.h.slice();
+  for (let pass = 0; pass < 4; pass++) {
+    const next = wet.slice();
+    for (let r = 0; r < n; r++) for (let c = 0; c < n; c++) {
+      const k = r * n + c;
+      if (!wet[k]) continue;
+      let best = -Infinity;
+      for (let dr = -1; dr <= 1; dr++) for (let dc = -1; dc <= 1; dc++) {
+        const rr = r + dr, cc = c + dc;
+        if (rr < 0 || rr >= n || cc < 0 || cc >= n || wet[rr * n + cc]) continue;
+        best = Math.max(best, h[rr * n + cc]);
+      }
+      if (best > -Infinity) { h[k] = best; next[k] = 0; }
+    }
+    wet.set(next);
+  }
+  return { ...g, h };
+}
+
+/** Masque du fleuve (M×M, 255 = eau) par balayage de lignes, aligné sur les UV du relief. */
+export function waterMask(water: WaterBody[], minX: number, minZ: number, size: number, M: number): Uint8Array {
+  const out = new Uint8Array(M * M);
+  const px = size / M;
+  for (let row = 0; row < M; row++) {
+    const z = minZ + (row + 0.5) * px;
+    for (const w of water) {
+      const r = w.ring, xs: number[] = [];
+      for (let i = 0, j = r.length - 2; i < r.length; j = i, i += 2) {
+        const zi = r[i + 1], zj = r[j + 1];
+        if ((zi > z) !== (zj > z)) xs.push(r[i] + ((r[j] - r[i]) * (z - zi)) / (zj - zi));
+      }
+      xs.sort((a, b) => a - b);
+      for (let k = 0; k + 1 < xs.length; k += 2) {
+        const c0 = Math.max(0, Math.ceil((xs[k] - minX) / px - 0.5)), c1 = Math.min(M - 1, Math.floor((xs[k + 1] - minX) / px - 0.5));
+        for (let c = c0; c <= c1; c++) out[row * M + c] = 255;
+      }
+    }
+  }
+  return out;
+}
+
 /** Ajoute un triangle en garantissant une normale vers le haut. */
 function upTri(geo: Geom, a: number, b: number, c: number) {
   const P = geo.pos;
@@ -434,8 +488,33 @@ export function carveRoads(g: HeightGrid, roads: RoadData[]): HeightGrid {
   return { ...g, h };
 }
 
+function distToPolyline(x: number, z: number, p: number[]): number {
+  let best = Infinity;
+  for (let k = 2; k < p.length; k += 2) {
+    const ax = p[k - 2], az = p[k - 1], dx = p[k] - ax, dz = p[k + 1] - az;
+    const t = Math.min(1, Math.max(0, ((x - ax) * dx + (z - az) * dz) / (dx * dx + dz * dz || 1)));
+    best = Math.min(best, Math.hypot(x - ax - dx * t, z - az - dz * t));
+  }
+  return best;
+}
+
+/** Test « point dans l'eau » avec boîtes englobantes (les voies ne passent jamais réellement sur l'eau hors ponts). */
+export function waterTester(rings: number[][]): (x: number, z: number) => boolean {
+  const boxes = rings.map((r) => {
+    let x0 = Infinity, z0 = Infinity, x1 = -Infinity, z1 = -Infinity;
+    for (let k = 0; k < r.length; k += 2) { x0 = Math.min(x0, r[k]); x1 = Math.max(x1, r[k]); z0 = Math.min(z0, r[k + 1]); z1 = Math.max(z1, r[k + 1]); }
+    return [x0, z0, x1, z1];
+  });
+  return (x, z) => rings.some((r, i) => {
+    const b = boxes[i];
+    return x >= b[0] && x <= b[2] && z >= b[1] && z <= b[3] && pointInPolygon(x, z, r);
+  });
+}
+
 export function buildRoads(
   roads: RoadData[], g: HeightGrid, bridgeEnds: BridgeEnds, collider: ColliderAcc | null,
+  inWater: (x: number, z: number) => boolean = () => false,
+  quays?: { water: WaterBody[]; vis: HeightGrid; size: number },
 ): { geom: GeomArrays | null; spawns: number[] } {
   const geo = new Geom();
   const spawns: number[] = [];
@@ -477,10 +556,65 @@ export function buildRoads(
     const ground = (x: number, z: number) => deckY(x, z) ?? terrainAt(x, z);
     const classLift = (8 - road.c) * 0.004;
 
+    // Profil en long (hors ponts) : un sommet qui tombe dans le polygone du fleuve (bord de quai, culée)
+    // reprend la hauteur interpolée entre ses voisins à sec — sinon la chaussée plonge sous l'eau et laisse
+    // un « vide » entre la rue et le pont.
+    const prof = new Float64Array(n), wet = new Uint8Array(n);
+    for (let k = 0; k < n; k++) {
+      const x = pts[k * 2], z = pts[k * 2 + 1];
+      prof[k] = ground(x, z);
+      wet[k] = !ends && inWater(x, z) ? 1 : 0;
+    }
+    if (!ends) {
+      for (let k = 0; k < n;) {
+        if (!wet[k]) { k++; continue; }
+        let e = k;
+        while (e < n && wet[e]) e++;
+        const a = k > 0 ? prof[k - 1] : NaN, b = e < n ? prof[e] : NaN;
+        for (let q = k; q < e; q++) {
+          const t = (q - k + 1) / (e - k + 1);
+          prof[q] = Number.isNaN(a) ? (Number.isNaN(b) ? prof[q] : b) : Number.isNaN(b) ? a : a + (b - a) * t;
+        }
+        k = e;
+      }
+    }
+    /** Hauteur d'un bord de ruban : suit le dévers du relief, mais sans décrocher de l'axe (berges, talus). */
+    const edgeY = (k: number, ex: number, ez: number) => {
+      if (ends) return prof[k];
+      if (inWater(ex, ez)) return prof[k];
+      return Math.min(prof[k] + 0.3, Math.max(prof[k] - 0.3, terrainAt(ex, ez)));
+    };
+
+    // Ponts : voies parallèles d'un même ouvrage (deux sens séparés) → pas de parapet entre elles, on comble.
+    const shared: Record<number, number> = {};
+    if (ends) {
+      const mid = Math.floor(n / 2);
+      const mx = pts[mid * 2], mz = pts[mid * 2 + 1];
+      for (const side of [1, -1]) {
+        roads.forEach((o, oi) => {
+          if (oi === ri || !o.b) return;
+          const d = distToPolyline(mx, mz, o.pts);
+          const gap = d - road.w / 2 - o.w / 2;
+          if (gap > 14 || gap < -1) return;
+          // côté : l'autre voie est-elle à gauche (+) ou à droite (−) ?
+          const k = Math.min(n - 2, mid);
+          const tx = pts[(k + 1) * 2] - pts[k * 2], tz = pts[(k + 1) * 2 + 1] - pts[k * 2 + 1];
+          let best = Infinity, bx = 0, bz = 0;
+          for (let q = 0; q < o.pts.length; q += 2) {
+            const dd = Math.hypot(o.pts[q] - mx, o.pts[q + 1] - mz);
+            if (dd < best) { best = dd; bx = o.pts[q]; bz = o.pts[q + 1]; }
+          }
+          const s = Math.sign(-tz * (bx - mx) + tx * (bz - mz)) || 1;
+          if (s === side) shared[side] = Math.min(shared[side] ?? Infinity, Math.max(0, gap / 2));
+        });
+      }
+    }
+    const bridgeWalk = ends && road.c >= ROAD_CLASS.primary && road.c <= ROAD_CLASS.residential ? SIDEWALK : 0;
+
     const variants: { w: number; y: number; kind: number }[] = [];
     if (road.c === ROAD_CLASS.pedestrian) variants.push({ w: road.w, y: SIDEWALK_Y + 0.01, kind: 2 });
     else {
-      if (road.c >= ROAD_CLASS.primary && road.c <= ROAD_CLASS.residential && !road.b) variants.push({ w: road.w + SIDEWALK * 2, y: SIDEWALK_Y, kind: 1 });
+      if (road.c >= ROAD_CLASS.primary && road.c <= ROAD_CLASS.residential) variants.push({ w: road.w + SIDEWALK * 2, y: SIDEWALK_Y, kind: 1 });
       variants.push({ w: road.w, y: ASPHALT_Y + classLift, kind: 0 });
     }
 
@@ -510,22 +644,26 @@ export function buildRoads(
       const info = [road.c, road.w, road.o ? 1 : 0, vr.kind];
       // Bord extérieur du ruban le plus large : face de bordure en granit (pas de vide sous la route).
       const skirt = vi === 0 && !ends;
+      // Ponts : le trottoir s'étend jusqu'à la voie jumelle (pas de vide ni de parapet au milieu de l'ouvrage).
+      const extL = ends && vr.kind === 1 ? shared[1] ?? 0 : 0, extR = ends && vr.kind === 1 ? shared[-1] ?? 0 : 0;
       let prevL = -1, prevR = -1, prevLb = -1, prevRb = -1;
       for (let k = 0; k < n; k++) {
         const x = pts[k * 2], z = pts[k * 2 + 1];
-        const lx = x + nrm[k * 2] * half, lz = z + nrm[k * 2 + 1] * half;
-        const rx = x - nrm[k * 2] * half, rz = z - nrm[k * 2 + 1] * half;
-        const ly = (ends ? ground(x, z) : terrainAt(lx, lz)) + vr.y;
-        const ry = (ends ? ground(x, z) : terrainAt(rx, rz)) + vr.y;
+        const lx = x + nrm[k * 2] * (half + extL), lz = z + nrm[k * 2 + 1] * (half + extL);
+        const rx = x - nrm[k * 2] * (half + extR), rz = z - nrm[k * 2 + 1] * (half + extR);
+        const ly = edgeY(k, lx, lz) + vr.y;
+        const ry = edgeY(k, rx, rz) + vr.y;
         const L = geo.vert(lx, ly, lz, 0, 1, 0, 0, dist[k], white, info);
         const R = geo.vert(rx, ry, rz, 0, 1, 0, 1, dist[k], white, info);
         let Lt = -1, Lb = -1, Rt = -1, Rb = -1;
         if (skirt) {
           const nx = nrm[k * 2], nz = nrm[k * 2 + 1], nl = Math.hypot(nx, nz) || 1;
           Lt = geo.vert(lx, ly, lz, nx / nl, 0, nz / nl, 0, dist[k], granite, curbInfo);
-          Lb = geo.vert(lx, ly - 0.6, lz, nx / nl, 0, nz / nl, 0, dist[k], granite, curbInfo);
+          // Bordure descendue jusqu'au relief (au bord d'un quai : mur de pierre jusqu'au lit du fleuve).
+          const drop = (y: number, ex: number, ez: number) => Math.min(y - 0.6, Math.max(y - 12, terrainAt(ex + nx * 0.8, ez + nz * 0.8) - 0.3));
+          Lb = geo.vert(lx, drop(ly, lx, lz), lz, nx / nl, 0, nz / nl, 0, dist[k], granite, curbInfo);
           Rt = geo.vert(rx, ry, rz, -nx / nl, 0, -nz / nl, 1, dist[k], granite, curbInfo);
-          Rb = geo.vert(rx, ry - 0.6, rz, -nx / nl, 0, -nz / nl, 1, dist[k], granite, curbInfo);
+          Rb = geo.vert(rx, drop(ry, rx - nx * 1.6, rz - nz * 1.6), rz, -nx / nl, 0, -nz / nl, 1, dist[k], granite, curbInfo);
         }
         if (k > 0) {
           // (prevL, L, R, prevR) : normale vers le haut
@@ -544,28 +682,40 @@ export function buildRoads(
       }
     });
 
-    // Tablier de pont : flancs et parapets.
+    // Tablier de pont : sous-face, flancs, parapets en pierre avec couvertine (côtés extérieurs seulement).
     if (ends) {
-      const half = road.w / 2;
-      const stone = [0.72, 0.68, 0.62];
+      const stone = [0.74, 0.70, 0.64];
       const sideInfo = [road.c, road.w, 0, 3];
+      const DECK = 1.3, PH = 0.95, PW = 0.4;
+      const yAt = (k: number) => prof[k] + ASPHALT_Y;
+      const outOf = (side: number) => road.w / 2 + bridgeWalk + (shared[side] ?? 0);
       for (const side of [1, -1]) {
+        const out = outOf(side);
+        const P = (k: number, d: number) => [pts[k * 2] + nrm[k * 2] * d * side, pts[k * 2 + 1] + nrm[k * 2 + 1] * d * side];
         for (let k = 1; k < n; k++) {
-          const ax = pts[(k - 1) * 2] + nrm[(k - 1) * 2] * half * side, az = pts[(k - 1) * 2 + 1] + nrm[(k - 1) * 2 + 1] * half * side;
-          const bx = pts[k * 2] + nrm[k * 2] * half * side, bz = pts[k * 2 + 1] + nrm[k * 2 + 1] * half * side;
-          const ay = ground(pts[(k - 1) * 2], pts[(k - 1) * 2 + 1]) + ASPHALT_Y;
-          const by = ground(pts[k * 2], pts[k * 2 + 1]) + ASPHALT_Y;
-          // ordre selon le côté pour que la face regarde vers l'extérieur
-          const quadPts = (y0a: number, y0b: number, y1a: number, y1b: number) => side < 0
-            ? [[bx, y0b, bz], [ax, y0a, az], [ax, y1a, az], [bx, y1b, bz]]
-            : [[ax, y0a, az], [bx, y0b, bz], [bx, y1b, bz], [ax, y1a, az]];
-          addFace(geo, quadPts(ay - 1.4, by - 1.4, ay + 0.9, by + 0.9), stone, sideInfo);
-          // face intérieure du parapet
-          const inner = side < 0
-            ? [[ax, ay, az], [bx, by, bz], [bx, by + 0.9, bz], [ax, ay + 0.9, az]]
-            : [[bx, by, bz], [ax, ay, az], [ax, ay + 0.9, az], [bx, by + 0.9, bz]];
-          addFace(geo, inner, stone, sideInfo);
+          const ya = yAt(k - 1), yb = yAt(k);
+          const face = (da: number, y0a: number, y0b: number, y1a: number, y1b: number, outward: boolean) => {
+            const [ax, az] = P(k - 1, da), [bx, bz] = P(k, da);
+            const f = (outward ? side > 0 : side < 0)
+              ? [[ax, y0a, az], [bx, y0b, bz], [bx, y1b, bz], [ax, y1a, az]]
+              : [[bx, y0b, bz], [ax, y0a, az], [ax, y1a, az], [bx, y1b, bz]];
+            addFace(geo, f, stone, sideInfo);
+            return f;
+          };
+          // Sous-face du tablier (visible depuis les quais et l'eau).
+          if (side > 0) {
+            const o2 = outOf(-1);
+            const [ax, az] = P(k - 1, out), [bx, bz] = P(k, out), [cx, cz] = P(k, -o2), [dx, dz] = P(k - 1, -o2);
+            addFace(geo, [[dx, ya - DECK, dz], [cx, yb - DECK, cz], [bx, yb - DECK, bz], [ax, ya - DECK, az]], stone, sideInfo);
+          }
+          if (shared[side] !== undefined) continue;
+          face(out, ya - DECK, yb - DECK, ya + PH, yb + PH, true); // flanc extérieur + parapet
+          const inner = face(out - PW, ya, yb, ya + PH, yb + PH, false);
           collider?.quad(inner[0] as never, inner[1] as never, inner[2] as never, inner[3] as never);
+          // couvertine
+          const [ax, az] = P(k - 1, out), [bx, bz] = P(k, out), [cx, cz] = P(k, out - PW), [dx, dz] = P(k - 1, out - PW);
+          const top = [[ax, ya + PH, az], [bx, yb + PH, bz], [cx, yb + PH, cz], [dx, ya + PH, dz]];
+          addFace(geo, side > 0 ? top : [top[3], top[2], top[1], top[0]], stone, sideInfo);
         }
       }
     }
@@ -579,7 +729,66 @@ export function buildRoads(
       }
     }
   });
+  if (quays) buildQuays(geo, roads, quays.water, quays.vis, quays.size, inWater, collider);
   return { geom: geo.toArrays(), spawns };
+}
+
+/** Face plane orientée vers `dir` (x, z). */
+function faceToward(geo: Geom, f: number[][], dx: number, dz: number, color: number[], info: number[]) {
+  const [a, b, c] = f;
+  const nx = (b[1] - a[1]) * (c[2] - a[2]) - (b[2] - a[2]) * (c[1] - a[1]);
+  const nz = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+  addFace(geo, nx * dx + nz * dz >= 0 ? f : [...f].reverse(), color, info);
+}
+
+/**
+ * Murs de quai en pierre de taille le long du fleuve (du niveau de la berge jusque sous l'eau), avec parapet
+ * sur les quais hauts — sauf aux têtes de pont et aux rampes, où une voie descend vers l'eau.
+ */
+function buildQuays(geo: Geom, roads: RoadData[], water: WaterBody[], vis: HeightGrid, size: number,
+  inWater: (x: number, z: number) => boolean, collider: ColliderAcc | null) {
+  const stone = [0.80, 0.76, 0.68];
+  const info = [ROAD_CLASS.residential, 6, 0, 3];
+  const x0 = vis.minX, z0 = vis.minZ, x1 = x0 + size, z1 = z0 + size;
+  const onBorder = (x: number, z: number) => Math.min(Math.abs(x - x0), Math.abs(x - x1), Math.abs(z - z0), Math.abs(z - z1)) < 0.05;
+  // Voies qui franchissent la berge : ponts, et voies dont un point tombe dans l'eau (cales, rampes).
+  const crossing = roads.filter((r) => r.b || (() => { for (let k = 0; k < r.pts.length; k += 2) if (inWater(r.pts[k], r.pts[k + 1])) return true; return false; })());
+  const PH = 1.0, PW = 0.45;
+  for (const w of water) {
+    const r = w.ring, m = r.length / 2;
+    const bottom = w.level - 1.5;
+    for (let e = 0; e < m; e++) {
+      const ax = r[e * 2], az = r[e * 2 + 1], bx = r[((e + 1) % m) * 2], bz = r[((e + 1) % m) * 2 + 1];
+      if (onBorder(ax, az) && onBorder(bx, bz) && (Math.abs(ax - bx) < 0.05 || Math.abs(az - bz) < 0.05)) continue;
+      const len = Math.hypot(bx - ax, bz - az);
+      if (len < 0.01) continue;
+      let nx = -(bz - az) / len, nz = (bx - ax) / len; // normale sortante (vers la terre)
+      const mx = (ax + bx) / 2, mz = (az + bz) / 2;
+      if (pointInPolygon(mx + nx * 0.3, mz + nz * 0.3, r)) { nx = -nx; nz = -nz; }
+      const steps = Math.max(1, Math.ceil(len / 4));
+      for (let s = 0; s < steps; s++) {
+        const t0 = s / steps, t1 = (s + 1) / steps;
+        const px = ax + (bx - ax) * t0, pz = az + (bz - az) * t0, qx = ax + (bx - ax) * t1, qz = az + (bz - az) * t1;
+        const ty = Math.max(w.level + 0.4, sampleHeight(vis, px + nx * 1.2, pz + nz * 1.2));
+        const uy = Math.max(w.level + 0.4, sampleHeight(vis, qx + nx * 1.2, qz + nz * 1.2));
+        const cx = (px + qx) / 2, cz = (pz + qz) / 2;
+        const open = Math.min(ty, uy) - w.level < 2.2 || crossing.some((rd) => distToPolyline(cx, cz, rd.pts) < rd.w / 2 + (rd.b ? 4 : 2.5));
+        const hp = open ? 0 : PH;
+        // Parement côté fleuve.
+        faceToward(geo, [[px, bottom, pz], [qx, bottom, qz], [qx, uy + hp, qz], [px, ty + hp, pz]], -nx, -nz, stone, info);
+        if (!hp) continue;
+        // Parapet : face côté quai, couvertine.
+        const ix = nx * PW, iz = nz * PW;
+        const inner = [[px + ix, ty, pz + iz], [qx + ix, uy, qz + iz], [qx + ix, uy + hp, qz + iz], [px + ix, ty + hp, pz + iz]];
+        faceToward(geo, inner, nx, nz, stone, info);
+        const top = [[px, ty + hp, pz], [qx, uy + hp, qz], [qx + ix, uy + hp, qz + iz], [px + ix, ty + hp, pz + iz]];
+        const [a, b, c] = top;
+        const ny = (b[2] - a[2]) * (c[0] - a[0]) - (b[0] - a[0]) * (c[2] - a[2]);
+        addFace(geo, ny >= 0 ? top : [...top].reverse(), stone, info);
+        collider?.quad(inner[0], inner[1], inner[2], inner[3]);
+      }
+    }
+  }
 }
 
 /** Rails de tramway : deux files de rails par voie. */

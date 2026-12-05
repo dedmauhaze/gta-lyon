@@ -4,7 +4,7 @@ import { loadTileData } from '../data/source.ts';
 import { fetchHeights, fetchPointHeight, orthoUrl } from '../data/terrain.ts';
 import { ROAD_CLASS } from '../data/types.ts';
 import {
-  buildBuildings, buildProps, buildRails, carveRoads, buildRoads, buildTerrain, buildTrees, buildWater, carveWater, ColliderAcc, computeWater,
+  buildBuildings, buildProps, buildRails, carveRoads, buildRoads, buildTerrain, buildTrees, buildWater, carveWater, ColliderAcc, computeWater, waterTester, fillWet, waterMask,
   type BridgeEnds,
 } from './build.ts';
 import type { BuiltTile, GeomArrays } from './buildTypes.ts';
@@ -44,9 +44,14 @@ async function build(i: number, j: number, lod: 'near' | 'far'): Promise<BuiltTi
   const water = computeWater(data, grid);
   carveWater(grid, water);
   const near = lod === 'near';
-  const terrain = buildTerrain(near ? carveRoads(grid, data.roads) : grid);
+  const ground = near ? carveRoads(grid, data.roads) : grid;
+  // Proche : sol d'affichage plat jusqu'au quai (découpé par le masque du fleuve), collisions sur le relief creusé.
+  const quayed = near && water.length > 0;
+  const vis = quayed ? fillWet(ground, water) : ground;
+  const terrain = buildTerrain(vis);
   const collider = near ? new ColliderAcc() : null;
-  collider?.addGrid(terrain);
+  collider?.addGrid(quayed ? buildTerrain(ground) : terrain);
+  const mask = quayed ? waterMask(water, b.minX, b.minZ, b.maxX - b.minX, 512) : null;
 
   const buildings = buildBuildings(data.buildings, grid, collider);
   let roads: GeomArrays | null = null;
@@ -60,7 +65,8 @@ async function build(i: number, j: number, lod: 'near' | 'far'): Promise<BuiltTi
       const [a, c] = await Promise.all([fetchPointHeight(r.e[0], r.e[1]), fetchPointHeight(r.e[2], r.e[3])]);
       bridgeEnds[idx] = [a, c];
     }));
-    const built = buildRoads(data.roads, grid, bridgeEnds, collider);
+    const built = buildRoads(data.roads, grid, bridgeEnds, collider, waterTester(water.map((w) => w.ring)),
+      quayed ? { water, vis, size: b.maxX - b.minX } : undefined);
     roads = built.geom;
     spawns = built.spawns;
     rails = buildRails(data.trams, grid);
@@ -83,6 +89,7 @@ async function build(i: number, j: number, lod: 'near' | 'far'): Promise<BuiltTi
     props: near ? buildProps(data.roads, data.buildings, grid) : new Float32Array(0),
     collider: collider ? collider.toArrays() : null,
     ortho,
+    waterMask: mask,
     map,
     spawns: new Float32Array(spawns),
   };
@@ -97,6 +104,7 @@ function transferables(t: BuiltTile): Transferable[] {
   }
   if (t.collider) out.push(t.collider.position.buffer, t.collider.index.buffer);
   if (t.ortho) out.push(t.ortho);
+  if (t.waterMask) out.push(t.waterMask.buffer as ArrayBuffer);
   out.push(t.trees.buffer, t.props.buffer, t.spawns.buffer);
   return out;
 }
