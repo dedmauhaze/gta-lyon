@@ -447,9 +447,9 @@ export function buildBuildings(list: BuildingData[], g: HeightGrid, collider: Co
     // Toiture : brisis « à la lyonnaise » (mansarde) ou croupe, sinon toit plat.
     const pitched = b.s === 1 || (b.s === 0 && b.h > 9);
     let inner: number[] | null = null;
-    let rise = 0;
+    let rise = 0, insetD = 0;
     if (pitched) {
-      for (const d of [2.6, 1.8, 1.2]) { inner = insetRing(ring, d); if (inner) { rise = b.s === 1 ? d * 0.9 : d * 1.1; break; } }
+      for (const d of [2.6, 1.8, 1.2]) { inner = insetRing(ring, d); if (inner) { rise = b.s === 1 ? d * 0.9 : d * 1.1; insetD = d; break; } }
     }
     const roofColor = b.s === 1 || (b.s === 0 && b.r > 0.55) ? ROOF_TILE : b.s === 0 ? ROOF_SLATE : ROOF_FLAT;
     const rc = roofColor.map((v) => v * (0.9 + b.r * 0.2));
@@ -465,11 +465,101 @@ export function buildBuildings(list: BuildingData[], g: HeightGrid, collider: Co
         ], rc, slopeInfo);
       }
       triangulateRoof(geo, inner, top + rise, rc, [b.r, 1, b.s, gavg]);
+      if (collider) addRoofDetails(geo, ring, inner, top, rise, insetD, b, wallColor, rc, gavg);
     } else {
       triangulateRoof(geo, ring, top, rc, [b.r, 1, b.s, gavg]);
+      // Toit-terrasse (LOD proche) : souches de cheminée en rive, édicule technique (ascenseur, VMC) au centre.
+      const ins = collider && b.h > 5 ? insetRing(ring, 1.2) : null;
+      if (ins) {
+        addRoofDetails(geo, ring, ins, top, 0, 1.2, b, wallColor, rc, gavg);
+        let cx = 0, cz = 0;
+        for (let k = 0; k < n; k++) { cx += ring[k * 2] / n; cz += ring[k * 2 + 1] / n; }
+        if ((b.s === 2 || b.s === 3 || b.h > 20) && pointInPolygon(cx, cz, ins) && insetRing(ring, 4)) {
+          const a0 = Math.atan2(ring[3] - ring[1], ring[2] - ring[0]);
+          addStack(geo, cx, cz, a0, 1.3 + b.r, 1.0, top, top + 2.4, wallColor.map((v) => v * 0.95), [b.r, F_ORN, b.s, gavg]);
+        }
+      }
     }
   }
   return geo.toArrays();
+}
+
+/** Face orientée vers le haut (normale y ≥ 0). */
+function upFace(geo: Geom, pts: number[][], color: number[], info: number[]) {
+  const [a, b, c] = pts;
+  const ny = (b[2] - a[2]) * (c[0] - a[0]) - (b[0] - a[0]) * (c[2] - a[2]);
+  addFace(geo, ny >= 0 ? pts : [...pts].reverse(), color, info);
+}
+
+/** Pavé vertical (souche de cheminée) : 4 faces + dessus. */
+function addStack(geo: Geom, x: number, z: number, ang: number, w: number, d: number, y0: number, y1: number, color: number[], info: number[]) {
+  const c = Math.cos(ang), s = Math.sin(ang);
+  const P = [[-w, -d], [w, -d], [w, d], [-w, d]].map(([u, v]) => [x + u * c - v * s, z + u * s + v * c]);
+  for (let k = 0; k < 4; k++) {
+    const p = P[k], q = P[(k + 1) % 4];
+    const mx = (p[0] + q[0]) / 2 - x, mz = (p[1] + q[1]) / 2 - z;
+    faceToward(geo, [[p[0], y0, p[1]], [q[0], y0, q[1]], [q[0], y1, q[1]], [p[0], y1, p[1]]], mx, mz, color, info);
+  }
+  upFace(geo, P.map((p) => [p[0], y1, p[1]]), color.map((v) => v * 0.55), info);
+}
+
+/**
+ * Détails de toiture (LOD proche) : lucarnes sur les brisis des immeubles anciens (une par travée), souches de
+ * cheminée en maçonnerie aux angles du terrasson. Purement décoratif (pas de collision).
+ */
+function addRoofDetails(geo: Geom, ring: number[], inner: number[], top: number, rise: number, d: number,
+  b: BuildingData, wallColor: number[], roofColor: number[], gavg: number) {
+  const n = ring.length / 2;
+  const orn = [b.r, F_ORN, b.s, gavg];
+  const frame = wallColor.map((v) => Math.min(1, v * 1.1 + 0.05));
+  const glass = [0.07, 0.08, 0.09];
+  const slope = rise / d;
+  if (b.s === 0 && slope > 0.6) {
+    for (let k = 0; k < n; k++) {
+      const q = (k + 1) % n;
+      const x0 = ring[k * 2], z0 = ring[k * 2 + 1], x1 = ring[q * 2], z1 = ring[q * 2 + 1];
+      const len = Math.hypot(x1 - x0, z1 - z0);
+      if (len < 6) continue;
+      const tx = (x1 - x0) / len, tz = (z1 - z0) / len;
+      let nx = tz, nz = -tx; // vers l'intérieur
+      if (!pointInPolygon((x0 + x1) / 2 + nx * 0.5, (z0 + z1) / 2 + nz * 0.5, ring)) { nx = -nx; nz = -nz; }
+      const bay = 3.3, count = Math.floor((len - 2) / bay);
+      const o0 = 0.55, h = 1.5, hw = 0.55;
+      const y0 = top + o0 * slope, y1 = y0 + h;
+      const o1 = Math.min(d - 0.2, (y1 - top) / slope);
+      if (o1 <= o0 + 0.2) continue;
+      for (let j = 0; j < count; j++) {
+        if (fract32(b.r, 7.1 + j * 1.3 + k) < 0.12) continue; // quelques travées sans lucarne
+        const t = (len - count * bay) / 2 + (j + 0.5) * bay;
+        const cx = x0 + tx * t, cz = z0 + tz * t;
+        const F = (u: number, o: number, y: number) => [cx + tx * u + nx * o, y, cz + tz * u + nz * o];
+        // Façade de la lucarne, vitrage, joues, petit toit à deux pans.
+        faceToward(geo, [F(-hw, o0, y0), F(hw, o0, y0), F(hw, o0, y1), F(-hw, o0, y1)], -nx, -nz, frame, orn);
+        faceToward(geo, [F(-hw + 0.17, o0 - 0.02, y0 + 0.2), F(hw - 0.17, o0 - 0.02, y0 + 0.2), F(hw - 0.17, o0 - 0.02, y1 - 0.2), F(-hw + 0.17, o0 - 0.02, y1 - 0.2)], -nx, -nz, glass, orn);
+        for (const sgn of [-1, 1]) {
+          faceToward(geo, [F(sgn * hw, o0, y0), F(sgn * hw, o1, y1), F(sgn * hw, o0, y1)], sgn * tx, sgn * tz, frame, orn);
+          upFace(geo, [F(0, o0 - 0.12, y1 + 0.42), F(0, o1, y1 + 0.42), F(sgn * (hw + 0.1), o1, y1 - 0.05), F(sgn * (hw + 0.1), o0 - 0.12, y1 - 0.05)], roofColor, [b.r, 2, b.s, gavg]);
+        }
+        faceToward(geo, [F(-hw - 0.1, o0 - 0.12, y1 - 0.05), F(hw + 0.1, o0 - 0.12, y1 - 0.05), F(0, o0 - 0.12, y1 + 0.42)], -nx, -nz, frame, orn);
+      }
+    }
+  }
+  // Souches de cheminée : aux sommets du terrasson (une sur deux), brique ou enduit.
+  const m = inner.length / 2;
+  const brick = [0.55, 0.32, 0.24].map((v) => v * (0.85 + b.r * 0.3));
+  const stackCol = fract32(b.r, 3.7) < 0.5 ? brick : wallColor.map((v) => v * 0.92);
+  let placed = 0;
+  for (let k = 0; k < m && placed < 4; k++) {
+    if (fract32(b.r, 11.3 + k * 2.1) < 0.45) continue;
+    const ix = inner[k * 2], iz = inner[k * 2 + 1];
+    const q = (k + 1) % m;
+    const ang = Math.atan2(inner[q * 2 + 1] - iz, inner[q * 2] - ix);
+    const yb = top + rise - 0.3, yt = top + rise + 1.1 + fract32(b.r, 5.3 + k) * 0.8;
+    addStack(geo, ix + Math.cos(ang) * 0.7, iz + Math.sin(ang) * 0.7, ang, 0.55, 0.32, yb, yt, stackCol, orn);
+    // Mitrons (conduits en terre cuite) sur la souche.
+    for (const u of [-0.25, 0.25]) addStack(geo, ix + Math.cos(ang) * (0.7 + u), iz + Math.sin(ang) * (0.7 + u), ang, 0.09, 0.09, yt, yt + 0.3, [0.62, 0.36, 0.26], orn);
+    placed++;
+  }
 }
 
 // ---------------------------------------------------------------------------
