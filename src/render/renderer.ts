@@ -151,7 +151,7 @@ export class Renderer {
     if (bloomStrength) {
       out = color.add(bloom(glow, 0.9, 0.5, 0));
       // Halo des hautes lumières (ciel près du soleil, reflets sur les vitres et la carrosserie).
-      if (this.quality === 'high' || this.quality === 'medium') out = out.add(bloom(color, 0.15, 0.6, 0.92));
+      if (this.quality === 'high' || this.quality === 'medium') out = out.add(bloom(color, 0.1, 0.5, 0.95));
     }
     this.pipeline = new THREE.RenderPipeline(this.renderer);
     // Anti-crénelage FXAA appliqué après tone mapping (sortie sRGB).

@@ -2,7 +2,7 @@ import * as THREE from 'three/webgpu';
 import {
   abs, attribute, cameraViewMatrix, clamp, float, floor, fract, fwidth, hash, max, min, mix, mx_noise_float,
   normalize, normalWorld, positionWorld, positionLocal, cameraPosition, screenCoordinate, smoothstep, step, time, uniform, uv, vec2, vec3, vec4, vertexColor,
-  texture, cross, dot, pow, luminance, length, mrt,
+  texture, cross, dot, pow, luminance, length, mrt, sin, cos,
 } from 'three/tsl';
 import { tex } from './textures.ts';
 
@@ -186,7 +186,21 @@ export function createBuildingMaterial(): THREE.MeshStandardNodeMaterial {
   const roofVar = roofT.div(max(luminance(roofT), 0.05)).mul(luminance(roofT).div(0.45)).clamp(0, 2);
   const slope = step(1.5, face).mul(step(face, 2.5));
   const roofDirt = mx_noise_float(positionWorld.mul(0.08)).mul(0.5).add(0.5);
-  const roofColor = base.rgb.mul(roofNoise).mul(mix(float(1), mix(roofLines, roofVar, 0.85), slope))
+  // Tuiles canal lyonnaises (toits terre cuite) : ondulation des tuiles, rangs qui se recouvrent, teinte par tuile.
+  const terracotta = step(base.b.mul(1.35), base.r).mul(slope);
+  const rm = vec2(dot(positionWorld, Tr), dot(positionWorld, Br));
+  const TW = 0.24, TL = 0.42;
+  const wave = sin(rm.x.mul(Math.PI * 2 / TW));
+  const rowF = fract(rm.y.div(TL));
+  const tileId = vec2(floor(rm.x.div(TW)), floor(rm.y.div(TL)));
+  const tileVar = hash(tileId.x.mul(12.7).add(tileId.y.mul(57.3)));
+  const canalShade = wave.mul(0.18).add(0.86).mul(smoothstep(0.0, 0.18, rowF).mul(0.25).add(0.75))
+    .mul(tileVar.mul(0.24).add(0.88));
+  const canalTint = mix(vec3(1), vec3(0.78, 0.82, 0.70), step(0.9, tileVar).mul(roofDirt));
+  // Au loin, l'ondulation (24 cm) scintillerait : on la fond vers sa teinte moyenne.
+  const canalFar = smoothstep(0.25, 0.7, fwidth(rm.x).div(TW));
+  const tileShade = mix(mix(roofLines, roofVar, 0.85), mix(canalShade.mul(canalTint), float(0.84), canalFar), terracotta);
+  const roofColor = base.rgb.mul(roofNoise).mul(mix(float(1), tileShade, slope))
     .mul(mix(float(1), roofDirt.mul(0.35).add(0.72), slope));
   const isRoof = step(0.5, face).mul(float(1).sub(step(2.5, face)));
   // Modénature : pierre claire (teinte du mur éclaircie), grain du matériau et salissures.
@@ -211,7 +225,9 @@ export function createBuildingMaterial(): THREE.MeshStandardNodeMaterial {
   const T = normalize(cross(vec3(0, 1, 0), N).add(vec3(1e-4, 0, 0)));
   const bumped = normalize(T.mul(nT.x).add(vec3(0, 1, 0).mul(nT.y)).add(N.mul(nT.z)));
   const nR = texture(tex('roof', 'normal'), roofUV).xyz.mul(2).sub(1);
-  const roofBump = normalize(Tr.mul(nR.x).add(Br.mul(nR.y)).add(Nr.mul(nR.z)));
+  // Tuiles canal : normale inclinée selon l'ondulation (dérivée du sinus) et ressaut au bas de chaque rang.
+  const canalN = normalize(Tr.mul(cos(rm.x.mul(Math.PI * 2 / TW)).mul(-0.45)).add(Br.mul(step(rowF, 0.08).mul(0.5))).add(Nr));
+  const roofBump = normalize(mix(Tr.mul(nR.x).add(Br.mul(nR.y)).add(Nr.mul(nR.z)), mix(canalN, Nr, canalFar), terracotta));
   const nWorld = normalize(mix(mix(N, bumped, isWallN.mul(0.9)), roofBump, slope));
   m.normalNode = normalize(cameraViewMatrix.mul(vec4(nWorld, 0)).xyz);
   m.maskNode = nearMask().and(railKeep.mul(isRail).add(float(1).sub(isRail)).greaterThan(0.5));

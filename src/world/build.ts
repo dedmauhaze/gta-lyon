@@ -782,6 +782,7 @@ export function buildRoads(
       const zinfo = [road.c, road.w, 0, 4];
       const half = road.w / 2 - 0.2;
       const lift = ASPHALT_Y + classLift + 0.025;
+      const zebras: number[] = [];
       for (let q = 0; q < road.pts.length; q += 2) {
         const j = junction.get(jkey(road.pts[q], road.pts[q + 1]));
         if (!j || j.roads.size < 2) continue;
@@ -795,6 +796,9 @@ export function buildRoads(
         for (const dir of [-1, 1]) {
           const sc = s0 + dir * off;
           if (sc - 1.5 < 0 || sc + 1.5 > total) continue;
+          // Pas deux passages à moins de 25 m (places et carrefours rapprochés).
+          if (zebras.some((z) => Math.abs(z - sc) < 25)) continue;
+          zebras.push(sc);
           const A = at(sc - 1.5), B = at(sc + 1.5);
           const corner = (P: typeof A, side: number) => {
             const ex = P.x + P.nx * half * side, ez = P.z + P.nz * half * side;
