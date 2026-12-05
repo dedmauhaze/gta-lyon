@@ -1,5 +1,5 @@
 import * as THREE from 'three/webgpu';
-import { pass, mrt, output, emissive, normalView, vec2, vec4, mix, float, convertToTexture, screenUV, screenSize } from 'three/tsl';
+import { pass, mrt, output, emissive, normalView, vec2, vec3, vec4, mix, min, float, convertToTexture, screenUV, screenSize } from 'three/tsl';
 import { ao } from 'three/addons/tsl/display/GTAONode.js';
 import { bloom } from 'three/addons/tsl/display/BloomNode.js';
 import { fxaa } from 'three/addons/tsl/display/FXAANode.js';
@@ -39,6 +39,7 @@ export class Renderer {
   readonly sky = new SkyMesh();
   private pipeline!: THREE.RenderPipeline;
   private csm: CSMShadowNode | null = null;
+  private csmActive: boolean | null = null;
   private pmrem!: THREE.PMREMGenerator;
   private envScene = new THREE.Scene();
   private envSky = new SkyMesh();
@@ -105,6 +106,13 @@ export class Renderer {
     const size = csm ? 2048 : q === 'medium' ? 2048 : 1024;
     this.sun.shadow.mapSize.set(size, size);
     this.sun.shadow.map?.setSize(size, size);
+    if (this.csmActive !== null && this.csmActive !== csm) {
+      // Changement de type d'ombre en cours de partie : Three.js garde le nœud d'ombre déjà construit tant que la
+      // lumière n'est pas « libérée » ; on le force à le reconstruire (le CSM libéré sera recréé si besoin).
+      this.sun.dispatchEvent({ type: 'dispose' });
+      if (!csm) this.csm = null;
+    }
+    this.csmActive = csm;
     if (csm && !this.csm) {
       this.csm = new CSMShadowNode(this.sun, { cascades: 3, maxFar: 450, mode: 'practical', lightMargin: 160 });
       this.csm.fade = true;
@@ -164,7 +172,10 @@ export class Renderer {
     if (bloomStrength) {
       out = color.add(bloom(glow, 0.9, 0.5, 0));
       // Halo des hautes lumières (ciel près du soleil, reflets sur les vitres et la carrosserie).
-      if (this.quality === 'high' || this.quality === 'medium') out = out.add(bloom(color, 0.1, 0.5, 0.95));
+      if (this.quality === 'high' || this.quality === 'medium') {
+        // Entrée bornée : le disque solaire (valeurs HDR énormes) délavait sinon la moitié de l'image face au soleil.
+        out = out.add(bloom(vec4(min(color.rgb, vec3(2.5)), 1), 0.1, 0.5, 0.95));
+      }
     }
     this.pipeline = new THREE.RenderPipeline(this.renderer);
     // Anti-crénelage FXAA appliqué après tone mapping (sortie sRGB).
