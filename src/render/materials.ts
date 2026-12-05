@@ -138,7 +138,13 @@ export function createBuildingMaterial(): THREE.MeshStandardNodeMaterial {
   const fres = pow(float(1).sub(abs(dot(normalWorld, V))), 3);
   const skyRefl = mix(vec3(0.45, 0.52, 0.60), vec3(0.78, 0.84, 0.92), V.y.mul(-1).add(0.5).clamp(0, 1));
   const interior = mix(vec3(0.05, 0.055, 0.06), vec3(0.12, 0.11, 0.10), winSeed);
-  const glassCol = mix(interior, skyRefl, fres.mul(0.75).add(0.25)).mul(float(1).sub(lintelShadow));
+  // Vitrines : intérieur éclairé et coloré (marchandises), moins de reflet que les fenêtres d'étage.
+  const shopSeed = hash(id.x.mul(7.0).add(seed.mul(4271.0)));
+  const goods = mix(vec3(0.55, 0.42, 0.30), vec3(0.35, 0.40, 0.48), shopSeed).mul(mx_noise_float(positionWorld.mul(1.7)).mul(0.35).add(0.75));
+  const shopInterior = mix(vec3(0.10, 0.09, 0.08), goods, smoothstep(0.1, 0.5, fs.y).mul(0.8));
+  const winInterior = mix(interior, shopInterior, ground);
+  const reflAmt = mix(fres.mul(0.75).add(0.25), fres.mul(0.6).add(0.12), ground);
+  const glassCol = mix(winInterior, skyRefl, reflAmt).mul(float(1).sub(lintelShadow.mul(float(1).sub(ground))));
   const frameCol = mix(vec3(0.86, 0.84, 0.80), vec3(0.32, 0.30, 0.28), step(0.7, fract(seed.mul(11.3))));
 
   let color: any = mix(wall, frameCol, frame.mul(0.9));
@@ -147,6 +153,15 @@ export function createBuildingMaterial(): THREE.MeshStandardNodeMaterial {
   color = mix(color, glassCol, glassMask);
   color = mix(color, frameCol.mul(0.9), mullion.mul(glassMask));
   color = mix(color, shutterColor.mul(texVar.mul(0.3).add(0.7)), shutterMask);
+  // Devanture : encadrement peint (vert anglais, bordeaux, noir, bleu nuit) et enseigne au-dessus de la vitrine.
+  const shopHue = fract(seed.mul(5.9).add(id.x.mul(0.37)));
+  const shopPaint = mix(mix(vec3(0.07, 0.16, 0.11), vec3(0.28, 0.06, 0.07), step(0.3, shopHue)),
+    mix(vec3(0.04, 0.04, 0.045), vec3(0.07, 0.10, 0.20), step(0.8, shopHue)), step(0.55, shopHue));
+  const shopZone = ground.mul(float(1).sub(s4)).mul(float(1).sub(s2)).mul(isWallF).mul(detail);
+  const shopFrame = band(f.x, 0.04, 0.96, aa).mul(band(f.y, 0.0, 0.9, aa)).sub(shop.div(max(detail, 0.001)).clamp(0, 1)).clamp(0, 1);
+  const sign = band(f.x, 0.07, 0.93, aa).mul(band(f.y, 0.81, 0.89, aa));
+  color = mix(color, shopPaint.mul(texVar.mul(0.25).add(0.75)), shopFrame.add(sign).min(1).mul(shopZone));
+  color = mix(color, vec3(0.92, 0.86, 0.70), band(f.y, 0.835, 0.865, aa).mul(band(fract(f.x.mul(9.0)), 0.25, 0.7, aa)).mul(sign).mul(shopZone).mul(0.8));
 
   // Garde-corps en fer forgé (immeubles anciens) : balcon filant au 2e et au 5e, appuis de fenêtre ailleurs.
   const oldStyle = s0.add(s1).min(1).mul(float(1).sub(ground)).mul(detail);
@@ -358,7 +373,7 @@ export function createTreeGeometry(): THREE.BufferGeometry {
     const P = ng.attributes.position.array, N = ng.attributes.normal.array, U = ng.attributes.uv.array;
     for (let k = 0; k < P.length / 3; k++) {
       pos.push(P[k * 3], P[k * 3 + 1], P[k * 3 + 2]);
-      if (p === 1) {
+      if (p >= 1) {
         // Feuillage : normale sphérique depuis le centre du houppier (éclairage volumique, pas de plans visibles).
         const nx = P[k * 3], ny = (P[k * 3 + 1] - 5.4) * 1.4, nz = P[k * 3 + 2];
         const l = Math.hypot(nx, ny, nz) || 1;
@@ -387,6 +402,12 @@ export function createTreeGeometry(): THREE.BufferGeometry {
     br.translate(0, 3.1, 0);
     push(br, 0);
   }
+  // Cœur du houppier : volume opaque plus sombre qui comble les trous entre les cartes (sinon effet pointillé).
+  const core = new THREE.IcosahedronGeometry(1, 2);
+  core.scale(2.3, 1.45, 2.3);
+  core.translate(0, 5.4, 0);
+  leafRep = 3; uvOff[0] = 0.3; uvOff[1] = 0.7;
+  push(core, 2);
   // Houppier : cartes de feuillage (deux plans croisés par grappe).
   for (let c = 0; c < 110; c++) {
     let x = 0, y = 0, z = 0;
@@ -414,19 +435,23 @@ export function createTreeGeometry(): THREE.BufferGeometry {
 
 export function createTreeMaterial(): THREE.MeshStandardNodeMaterial {
   const m = new THREE.MeshStandardNodeMaterial({ side: THREE.DoubleSide });
-  const isLeaf = attribute('part', 'float');
+  const part = attribute('part', 'float');
+  const isLeaf = step(0.5, part);
+  const isCore = step(1.5, part);
   const bark = texture(tex('bark', 'color'), uv()).rgb;
   const leafTex = texture(tex('leaves', 'color'), uv());
   const alpha = texture(tex('leaves', 'opacity'), uv()).r;
   // Variation de teinte par arbre et par grappe (saison, exposition).
   const tint = mx_noise_float(positionWorld.mul(0.35)).mul(0.18).add(1);
-  const leafCol = leafTex.rgb.mul(vec3(0.95, 1.0, 0.85)).mul(tint);
+  // Occlusion approximative : le bas et l'intérieur du houppier sont plus sombres.
+  const crownAO = smoothstep(3.2, 7.2, positionLocal.y).mul(0.45).add(0.55);
+  const leafCol = leafTex.rgb.mul(vec3(0.78, 0.88, 0.62)).mul(tint).mul(crownAO).mul(mix(float(1), float(0.5), isCore));
   m.colorNode = vec4(mix(bark, leafCol, isLeaf), 1);
   m.roughnessNode = mix(float(0.9), float(0.7), isLeaf);
   // Feuillage : découpe par la carte d'opacité ; normales arrondies pour un houppier volumique.
   // Seuil abaissé avec la distance : les mipmaps diluent l'opacité des feuilles (sinon houppier en pointillés).
   const thr = mix(float(0.5), float(0.12), smoothstep(6, 45, camDist()));
-  m.maskNode = nearMask().and(isLeaf.lessThan(0.5).or(alpha.greaterThan(thr)));
+  m.maskNode = nearMask().and(isLeaf.lessThan(0.5).or(isCore.greaterThan(0.5)).or(alpha.greaterThan(thr)));
   return m;
 }
 

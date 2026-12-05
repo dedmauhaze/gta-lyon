@@ -108,7 +108,7 @@ try {
     const moved = Math.hypot(p1[0] - p0[0], p1[2] - p0[2]);
     const fell = p0[1] - minY;
     log.push(`[conduite] ${name} : ${moved.toFixed(1)} m, dénivelé min ${(-fell).toFixed(2)} m${moved < 15 || fell > 3 ? '  ⚠ DÉFAUT' : ''}`);
-    if (moved < 15 || fell > 3) await shot(`${name}-defaut`);
+    if (moved < 3 || fell > 3) await shot(`${name}-defaut`);
   }
   // Comparaison avec le rendu procédural, puis soirée.
   await page.keyboard.press('KeyP');
