@@ -21,7 +21,7 @@ declare -A MATS=(
   [leaves]=q:LeafSet
   [bark]=q:Bark
   [grass]=q:Grass
-  [roof]='RoofingTiles013A RoofingTiles006 RoofingTiles014A q:roof q:tiles'
+  [roof]='q:clay+roof q:terracotta q:roof+tiles+red RoofingTiles006'
   [ashlar]='q:stone+wall q:stone+bricks Bricks076A Bricks075A Bricks066'
 )
 # Plusieurs candidats possibles par matériau (séparés par des espaces) : identifiants ambientCG ou recherches « q:mots ».

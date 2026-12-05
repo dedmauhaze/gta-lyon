@@ -540,6 +540,19 @@ export function buildRoads(
     return h + (ah - h) * w;
   };
 
+  // Carrefours (voies carrossables) : passages piétons de part et d'autre.
+  const junction = new Map<string, { roads: Set<number>; w: number }>();
+  const jkey = (x: number, z: number) => Math.round(x * 2) + ',' + Math.round(z * 2);
+  roads.forEach((r, ri) => {
+    if (r.b || r.c > ROAD_CLASS.residential) return;
+    for (let k = 0; k < r.pts.length; k += 2) {
+      const key = jkey(r.pts[k], r.pts[k + 1]);
+      const j = junction.get(key) ?? junction.set(key, { roads: new Set(), w: 0 }).get(key)!;
+      j.roads.add(ri);
+      j.w = Math.max(j.w, r.w);
+    }
+  });
+
   roads.forEach((road, ri) => {
     const pts = densify(road.pts, 5);
     const n = pts.length / 2;
@@ -751,6 +764,48 @@ export function buildRoads(
               faceToward(geo, [[ax, bot, az], [bx, bot, bz], [bx, top, bz], [ax, top, az]], mx, mz, stone, sideInfo);
             }
           }
+        }
+      }
+    }
+
+    // Passages piétons (bandes blanches parallèles à la chaussée) à l'entrée de chaque carrefour.
+    if (!ends && road.c >= ROAD_CLASS.primary && road.c <= ROAD_CLASS.residential && road.w >= 5) {
+      const total = dist[n - 1];
+      const at = (sAlong: number) => {
+        let k = 1;
+        while (k < n - 1 && dist[k] < sAlong) k++;
+        const f = Math.min(1, Math.max(0, (sAlong - dist[k - 1]) / ((dist[k] - dist[k - 1]) || 1)));
+        const x = pts[(k - 1) * 2] + (pts[k * 2] - pts[(k - 1) * 2]) * f, z = pts[(k - 1) * 2 + 1] + (pts[k * 2 + 1] - pts[(k - 1) * 2 + 1]) * f;
+        const kk = f < 0.5 ? k - 1 : k;
+        return { x, z, k: kk, nx: nrm[kk * 2], nz: nrm[kk * 2 + 1] };
+      };
+      const zinfo = [road.c, road.w, 0, 4];
+      const half = road.w / 2 - 0.2;
+      const lift = ASPHALT_Y + classLift + 0.025;
+      for (let q = 0; q < road.pts.length; q += 2) {
+        const j = junction.get(jkey(road.pts[q], road.pts[q + 1]));
+        if (!j || j.roads.size < 2) continue;
+        // Abscisse de ce nœud le long de la polyligne densifiée.
+        let s0 = 0, best = Infinity;
+        for (let k = 0; k < n; k++) {
+          const d = Math.hypot(pts[k * 2] - road.pts[q], pts[k * 2 + 1] - road.pts[q + 1]);
+          if (d < best) { best = d; s0 = dist[k]; }
+        }
+        const off = j.w / 2 + 2.6;
+        for (const dir of [-1, 1]) {
+          const sc = s0 + dir * off;
+          if (sc - 1.5 < 0 || sc + 1.5 > total) continue;
+          const A = at(sc - 1.5), B = at(sc + 1.5);
+          const corner = (P: typeof A, side: number) => {
+            const ex = P.x + P.nx * half * side, ez = P.z + P.nz * half * side;
+            return [ex, edgeY(P.k, ex, ez) + lift, ez];
+          };
+          const aL = corner(A, 1), aR = corner(A, -1), bL = corner(B, 1), bR = corner(B, -1);
+          const i0 = geo.vert(aL[0], aL[1], aL[2], 0, 1, 0, 0, 0, white, zinfo);
+          const i1 = geo.vert(bL[0], bL[1], bL[2], 0, 1, 0, 0, 3, white, zinfo);
+          const i2 = geo.vert(bR[0], bR[1], bR[2], 0, 1, 0, 1, 3, white, zinfo);
+          const i3 = geo.vert(aR[0], aR[1], aR[2], 0, 1, 0, 1, 0, white, zinfo);
+          geo.quad(i0, i1, i2, i3);
         }
       }
     }

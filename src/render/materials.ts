@@ -236,7 +236,8 @@ export function createRoadMaterial(): THREE.MeshStandardNodeMaterial {
   const info = attribute('info', 'vec4');
   const cls = info.x, roadW = info.y, oneway = info.z, kind = info.w;
   const along = uv().y;
-  const isAsphalt = isStyle(kind, 0), isSidewalk = isStyle(kind, 1), isPaving = isStyle(kind, 2), isStone = isStyle(kind, 3);
+  const isZebra = isStyle(kind, 4);
+  const isAsphalt = isStyle(kind, 0).add(isZebra), isSidewalk = isStyle(kind, 1), isPaving = isStyle(kind, 2), isStone = isStyle(kind, 3);
 
   const ribbonW = roadW.add(isSidewalk.mul(4.8));
   const lateral = uv().x.sub(0.5).mul(ribbonW); // mètres depuis l'axe
@@ -267,7 +268,10 @@ export function createRoadMaterial(): THREE.MeshStandardNodeMaterial {
   const edgeD = abs(lateral).sub(roadW.mul(0.5).sub(0.45));
   const edges = band(edgeD, -0.06, 0.06, aw).mul(step(cls, 3.5));
   const paintWear = smoothstep(0.25, 0.6, mx_noise_float(vec3(p.mul(1.7), 2)).mul(0.5).add(0.5));
-  const paint = centre.add(edges).mul(marked).mul(paintWear).mul(isAsphalt);
+  // Passage piéton : bandes de 50 cm espacées de 50 cm, usées au passage des roues.
+  const zebra = band(fract(lateral.div(1.0).add(0.25)), 0.0, 0.5, aw).mul(isZebra)
+    .mul(smoothstep(0.15, 0.45, mx_noise_float(vec3(p.mul(2.3), 5)).mul(0.5).add(0.5)).mul(0.35).add(0.65));
+  const paint = centre.mul(float(1).sub(isZebra)).add(edges).mul(marked).mul(paintWear).mul(isAsphalt).add(zebra).min(1);
 
   // Trottoirs : dalles texturées, bordure granit.
   const curbD = abs(lateral).sub(roadW.mul(0.5));
