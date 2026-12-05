@@ -1,0 +1,54 @@
+name: Mobilier urbain (CC0 + Grand Lyon)
+
+on:
+  push:
+    paths:
+      - .github/workflows/furniture.yml
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  fetch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Téléchargements
+        run: |
+          mkdir -p public/models/furniture scripts/data
+          # Innerscene « Sidewalk and street furniture kit » : CC0 (domaine public).
+          curl -fsSL -o public/models/furniture/kit.glb https://www.innerscene.com/api/library/sidewalk-and-street-furniture-kit-1d4f6cc5/download
+          # Métropole de Lyon, mobilier urbain d'information (abris voyageurs…) : Licence Ouverte 2.0.
+          curl -fsSL -o scripts/data/mobilier-lyon.geojson https://www.data.gouv.fr/api/1/datasets/r/b1c46d6c-51db-43dc-b249-f5529514436d
+          ls -la public/models/furniture scripts/data
+      - name: Inventaire
+        run: |
+          python3 - <<'PY'
+          import json, struct, collections
+          b = open('public/models/furniture/kit.glb', 'rb').read()
+          n = struct.unpack('<I', b[12:16])[0]
+          g = json.loads(b[20:20 + n])
+          print('meshes', len(g.get('meshes', [])), 'materials', len(g.get('materials', [])), 'images', len(g.get('images', [])))
+          def walk(i, d=0):
+              nd = g['nodes'][i]
+              print('  ' * d + '-', nd.get('name'), 'mesh' if 'mesh' in nd else '', nd.get('translation', ''))
+              for c in nd.get('children', []): walk(c, d + 1)
+          for s in g['scenes']:
+              for r in s['nodes']: walk(r)
+          for m in g.get('materials', []): print('mat', m.get('name'), json.dumps(m.get('pbrMetallicRoughness', {}))[:160])
+          f = json.load(open('scripts/data/mobilier-lyon.geojson'))
+          feats = f['features']
+          print('features', len(feats))
+          print('props', json.dumps(feats[0]['properties'], ensure_ascii=False))
+          c = collections.Counter(str(x['properties'].get('famille') or x['properties'].get('famillemobilier') or x['properties']) [:60] for x in feats)
+          for k, v in c.most_common(15): print(v, k)
+          PY
+      - name: Commit
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add public/models/furniture scripts/data
+          git diff --cached --quiet || git commit -m "Mobilier urbain : kit CC0 Innerscene et positions Grand Lyon"
+          git pull --rebase origin "${GITHUB_REF_NAME}" && git push origin HEAD:"${GITHUB_REF_NAME}"
