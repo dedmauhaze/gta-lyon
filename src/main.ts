@@ -8,11 +8,11 @@ import { ChaseCamera } from './game/camera.ts';
 import { EngineAudio } from './game/engineAudio.ts';
 import { Minimap } from './ui/minimap.ts';
 import { BigMap } from './ui/bigmap.ts';
+import { Missions } from './missions/missions.ts';
 import { nightFactor } from './render/materials.ts';
 import { PhotoMesh } from './photomesh/photomesh.ts';
 import { createBlobShadow } from './game/blobShadow.ts';
 import { loadTextures } from './render/textures.ts';
-import { Missions } from './missions/missions.ts';
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 
@@ -125,8 +125,8 @@ async function main() {
     hud.hidden = false;
     car.setFrozen(false);
     audio.start();
-    missions.resume();
     canvas.focus();
+    missions.resume();
   });
 
   // ----- Interface ---------------------------------------------------------
