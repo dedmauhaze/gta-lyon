@@ -1,13 +1,19 @@
 /**
- * Son du véhicule à partir d'enregistrements réels sous licence libre (voir public/audio/manifest.json).
- * Moteur : boucles enregistrées à plusieurs régimes, fondu enchaîné et pitch selon le régime,
- * timbre selon la charge. Ambiance de ville enregistrée. Vent, roulement et crissement des pneus
- * sont du bruit filtré (aucun enregistrement libre satisfaisant), sauf si le manifeste en fournit.
+ * Son du véhicule à partir d'enregistrements réels sous licence libre (voir public/audio/CREDITS.md).
+ *
+ * Moteur : deux jeux de boucles enregistrées et accordées (scripts/audio/engine.py), « en charge »
+ * (accélération) et « hors charge » (lâcher de pédale, frein moteur), chacun à plusieurs régimes.
+ * On fond les deux boucles qui encadrent le régime, et les deux jeux selon la charge ; coupure brève
+ * de charge aux passages de rapports. Ambiance de ville enregistrée.
+ * Roulement, vent, crissement des pneus et chocs sont synthétisés à partir de bruit filtré
+ * (aucun enregistrement libre satisfaisant trouvé), sauf si le manifeste fournit des fichiers.
  */
 
 interface EngineSample { file: string; rpm: number }
 interface Manifest {
-  engine: EngineSample[];
+  engineOn?: EngineSample[];
+  engineOff?: EngineSample[];
+  engine?: EngineSample[]; // ancien format : un seul jeu
   tyres?: string;
   wind?: string;
   city?: string;
@@ -18,12 +24,35 @@ const MASTER = 0.45;
 const BASE = `${import.meta.env.BASE_URL}audio/`;
 
 interface Layer { src: AudioBufferSourceNode; gain: GainNode; rpm: number }
+interface Vec3 { x: number; y: number; z: number }
 
 export interface AudioState {
   rpm: number;
   throttle: number; // -1..1
-  speed: number; // m/s
+  speed: number; // m/s, signé (avant > 0)
   slip: number; // 0..1, glisse des pneus
+  velocity?: Vec3; // m/s, monde : sert à détecter les chocs
+  position?: Vec3; // pour ignorer les téléportations (R)
+}
+
+/** Jeu de boucles moteur : fondu à puissance constante entre les deux régimes voisins. */
+class Bank {
+  layers: Layer[] = [];
+  constructor(readonly bus: GainNode) {}
+
+  update(rpm: number, t: number) {
+    const L = this.layers;
+    if (!L.length) return;
+    let i = 0;
+    while (i < L.length - 2 && rpm > L[i + 1].rpm) i++;
+    const a = L[i], b = L[Math.min(i + 1, L.length - 1)];
+    const k = a === b ? 0 : Math.min(1, Math.max(0, (rpm - a.rpm) / (b.rpm - a.rpm)));
+    for (const l of L) {
+      const w = l === a ? Math.cos(k * Math.PI / 2) : l === b ? Math.sin(k * Math.PI / 2) : 0;
+      l.gain.gain.setTargetAtTime(w, t, 0.03);
+      l.src.playbackRate.setTargetAtTime(Math.min(1.6, Math.max(0.5, rpm / l.rpm)), t, 0.02);
+    }
+  }
 }
 
 export class EngineAudio {
@@ -31,13 +60,23 @@ export class EngineAudio {
   private master!: GainNode;
   private engineBus!: GainNode;
   private loadFilter!: BiquadFilterNode;
-  private engine: Layer[] = [];
+  private on!: Bank;
+  private off!: Bank;
+  private noise!: AudioBuffer;
   private tyres: Layer | null = null;
   private wind: Layer | null = null;
   private city: Layer | null = null;
-  private squeal: { gain: GainNode; band: BiquadFilterNode } | null = null;
+  private squeal: { gain: GainNode; bands: BiquadFilterNode[] } | null = null;
   private rush: { gain: GainNode; band: BiquadFilterNode } | null = null;
+  private rumble: { gain: GainNode; band: BiquadFilterNode } | null = null;
   private ready = false;
+  // Suivi pour les passages de rapports et les chocs.
+  private lastT = 0;
+  private lastRpm = 0;
+  private shiftUntil = 0;
+  private lastVel: Vec3 | null = null;
+  private lastPos: Vec3 | null = null;
+  private impactAt = 0;
   /** Coupé par défaut : la touche M active le son. */
   muted = true;
 
@@ -56,16 +95,24 @@ export class EngineAudio {
 
     this.loadFilter = ctx.createBiquadFilter();
     this.loadFilter.type = 'lowpass';
-    this.loadFilter.frequency.value = 2500;
+    this.loadFilter.frequency.value = 3000;
     this.loadFilter.Q.value = 0.5;
     this.engineBus = ctx.createGain();
     this.engineBus.connect(this.loadFilter).connect(this.master);
+    const bank = () => {
+      const g = ctx.createGain();
+      g.gain.value = 0;
+      g.connect(this.engineBus);
+      return new Bank(g);
+    };
+    this.on = bank();
+    this.off = bank();
 
     this.noiseLayers();
     void this.load().catch((e) => console.warn('Audio indisponible :', e));
   }
 
-  /** Bruit rose (2 s, bouclé) filtré : souffle d'air/roulement et crissement de pneus. */
+  /** Bruit rose (2 s, bouclé) filtré : souffle d'air, roulement, crissement de pneus. */
   private noiseLayers() {
     const ctx = this.ctx!;
     const buf = ctx.createBuffer(1, ctx.sampleRate * 2, ctx.sampleRate);
@@ -78,29 +125,53 @@ export class EngineAudio {
       b2 = 0.57 * b2 + w * 1.0527;
       d[i] = (b0 + b1 + b2 + w * 0.1848) * 0.2;
     }
-    const make = (type: BiquadFilterType, f: number, q: number) => {
+    this.noise = buf;
+    const source = () => {
       const src = ctx.createBufferSource();
       src.buffer = buf;
       src.loop = true;
+      src.start(0, Math.random() * 2);
+      return src;
+    };
+    const make = (type: BiquadFilterType, f: number, q: number) => {
       const band = ctx.createBiquadFilter();
       band.type = type;
       band.frequency.value = f;
       band.Q.value = q;
       const gain = ctx.createGain();
       gain.gain.value = 0;
-      src.connect(band).connect(gain).connect(this.master);
-      src.start(0, Math.random() * 2);
+      source().connect(band).connect(gain).connect(this.master);
       return { gain, band };
     };
     this.rush = make('lowpass', 400, 0.3);
-    // Crissement : bande étroite et résonante autour de 1 kHz, légèrement modulée.
-    this.squeal = make('bandpass', 1050, 14);
+    this.rumble = make('lowpass', 140, 0.7);
+    // Crissement : trois résonances étroites (bande de roulement qui vibre), légèrement désaccordées.
+    const gain = ctx.createGain();
+    gain.gain.value = 0;
+    gain.connect(this.master);
+    const src = source();
+    const bands = [1, 1.47, 2.13].map((m) => {
+      const b = ctx.createBiquadFilter();
+      b.type = 'bandpass';
+      b.frequency.value = 820 * m;
+      b.Q.value = 22;
+      src.connect(b).connect(gain);
+      return b;
+    });
+    this.squeal = { gain, bands };
   }
 
-  private async buffer(file: string): Promise<AudioBuffer> {
-    const res = await fetch(BASE + file);
-    if (!res.ok) throw new Error(`${file} : HTTP ${res.status}`);
-    return this.ctx!.decodeAudioData(await res.arrayBuffer());
+  private buffers = new Map<string, Promise<AudioBuffer>>();
+  private buffer(file: string): Promise<AudioBuffer> {
+    let p = this.buffers.get(file);
+    if (!p) {
+      p = fetch(BASE + file).then(async (res) => {
+        if (!res.ok) throw new Error(`${file} : HTTP ${res.status}`);
+        return this.ctx!.decodeAudioData(await res.arrayBuffer());
+      });
+      this.buffers.set(file, p);
+    }
+    return p;
   }
 
   private loop(buf: AudioBuffer, dest: AudioNode, rpm = 0): Layer {
@@ -116,13 +187,18 @@ export class EngineAudio {
     return { src, gain, rpm };
   }
 
+  private async fill(bank: Bank, samples: EngineSample[]) {
+    const s = [...samples].sort((a, b) => a.rpm - b.rpm);
+    const bufs = await Promise.all(s.map((x) => this.buffer(x.file)));
+    bank.layers = bufs.map((b, i) => this.loop(b, bank.bus, s[i].rpm));
+  }
+
   private async load() {
     const res = await fetch(BASE + 'manifest.json');
     if (!res.ok) throw new Error(`manifest : HTTP ${res.status}`);
     const m = (await res.json()) as Manifest;
-    const samples = [...m.engine].sort((a, b) => a.rpm - b.rpm);
-    const bufs = await Promise.all(samples.map((s) => this.buffer(s.file)));
-    this.engine = bufs.map((b, i) => this.loop(b, this.engineBus, samples[i].rpm));
+    const onSet = m.engineOn ?? m.engine ?? [];
+    await Promise.all([this.fill(this.on, onSet), this.fill(this.off, m.engineOff ?? onSet)]);
     const opt = async (f?: string) => (f ? this.loop(await this.buffer(f), this.master) : null);
     [this.tyres, this.wind, this.city] = await Promise.all([opt(m.tyres), opt(m.wind), opt(m.city)]);
     this.ready = true;
@@ -132,54 +208,111 @@ export class EngineAudio {
     const ctx = this.ctx;
     if (!ctx) return;
     const t = ctx.currentTime;
+    const dt = t - this.lastT;
+    this.lastT = t;
     this.master.gain.setTargetAtTime(this.muted ? 0 : MASTER, t, 0.15);
+    this.detectImpact(s, t, dt);
     if (this.muted) return;
-    if (this.ready) this.updateEngine(s, t);
+    if (this.ready) this.updateEngine(s, t, dt);
     this.updateNoise(s, t);
   }
 
-  private updateEngine(s: AudioState, t: number) {
-    // Moteur : on choisit les deux enregistrements qui encadrent le régime et on fond (puissance constante).
-    const L = this.engine;
-    const rpm = Math.max(600, s.rpm);
-    let i = 0;
-    while (i < L.length - 2 && rpm > L[i + 1].rpm) i++;
-    const a = L[i], b = L[Math.min(i + 1, L.length - 1)];
-    const k = a === b ? 0 : Math.min(1, Math.max(0, (rpm - a.rpm) / (b.rpm - a.rpm)));
-    for (const l of L) {
-      const w = l === a ? Math.cos(k * Math.PI / 2) : l === b ? Math.sin(k * Math.PI / 2) : 0;
-      l.gain.gain.setTargetAtTime(w, t, 0.04);
-      l.src.playbackRate.setTargetAtTime(Math.min(2.2, Math.max(0.45, rpm / l.rpm)), t, 0.03);
-    }
-    // Charge : sous accélération le son est plus ouvert et plus fort ; au lâcher il s'étouffe.
-    const load = Math.abs(s.throttle);
-    this.engineBus.gain.setTargetAtTime(0.32 + load * 0.33 + Math.min(1, rpm / 6800) * 0.25, t, 0.08);
-    this.loadFilter.frequency.setTargetAtTime(900 + load * 4000 + rpm * 0.25, t, 0.08);
+  private updateEngine(s: AudioState, t: number, dt: number) {
+    const rpm = Math.max(700, s.rpm);
+    // Charge : accélérateur en marche avant, ou « frein » qui sert de marche arrière à l'arrêt.
+    let load = s.throttle > 0 ? s.throttle : s.speed < 0.8 ? -s.throttle : 0;
+    // Passage de rapport : chute rapide du régime sous charge → coupure brève de la charge.
+    if (dt > 0 && dt < 0.1 && (this.lastRpm - rpm) / dt > 3500 && load > 0.2) this.shiftUntil = t + 0.14;
+    this.lastRpm = rpm;
+    if (t < this.shiftUntil) load *= 0.15;
+
+    this.on.update(rpm, t);
+    this.off.update(rpm, t);
+    // Au ralenti, les deux jeux jouent la même boucle : seule la charge à régime élevé les distingue.
+    this.on.bus.gain.setTargetAtTime(Math.sin(load * Math.PI / 2), t, load > 0.5 ? 0.05 : 0.09);
+    this.off.bus.gain.setTargetAtTime(Math.cos(load * Math.PI / 2) * 0.45, t, 0.09);
+    const r = Math.min(1, rpm / 6500);
+    this.engineBus.gain.setTargetAtTime(0.5 + r * 0.35, t, 0.08);
+    this.loadFilter.frequency.setTargetAtTime(1600 + load * 3200 + rpm * 0.4, t, 0.08);
   }
 
   private updateNoise(s: AudioState, t: number) {
     const sp = Math.abs(s.speed);
+    const v = Math.min(1, sp / 45);
     if (this.squeal && !this.tyres) {
-      const g = s.slip * Math.min(1, sp / 6);
-      this.squeal.gain.gain.setTargetAtTime(g * 0.9, t, 0.06);
-      this.squeal.band.frequency.setTargetAtTime(900 + s.slip * 350 + Math.sin(t * 23) * 40, t, 0.05);
+      const g = s.slip * Math.min(1, sp / 5);
+      // Amplitude légèrement irrégulière : une vraie gomme « accroche » par à-coups.
+      this.squeal.gain.gain.setTargetAtTime(g * (1.4 + Math.random() * 0.5), t, 0.04);
+      const f = 760 + s.slip * 260 + v * 120;
+      this.squeal.bands.forEach((b, i) => b.frequency.setTargetAtTime(f * [1, 1.47, 2.13][i] * (1 + Math.sin(t * (17 + i * 6)) * 0.012), t, 0.03));
     }
     if (this.rush && !this.wind) {
-      const v = Math.min(1, sp / 45);
-      this.rush.gain.gain.setTargetAtTime(v * v * 0.7 + v * 0.08, t, 0.25);
-      this.rush.band.frequency.setTargetAtTime(250 + v * 1400, t, 0.3);
+      this.rush.gain.gain.setTargetAtTime(v * v * 0.6 + v * 0.06, t, 0.25);
+      this.rush.band.frequency.setTargetAtTime(250 + v * 1300, t, 0.3);
     }
+    // Roulement des pneus sur la chaussée : grondement grave proportionnel à la vitesse.
+    this.rumble?.gain.gain.setTargetAtTime(Math.min(1, sp / 25) * 0.5, t, 0.2);
+    this.rumble?.band.frequency.setTargetAtTime(90 + v * 140, t, 0.3);
     if (this.tyres) {
       const g = s.slip * Math.min(1, sp / 6);
       this.tyres.gain.gain.setTargetAtTime(g * 0.5, t, 0.05);
       this.tyres.src.playbackRate.setTargetAtTime(0.85 + s.slip * 0.25, t, 0.1);
     }
     if (this.wind) {
-      const v = Math.min(1, sp / 50);
       this.wind.gain.gain.setTargetAtTime(v * v * 0.5, t, 0.2);
       this.wind.src.playbackRate.setTargetAtTime(0.8 + v * 0.4, t, 0.3);
     }
     this.city?.gain.gain.setTargetAtTime(0.18, t, 0.5);
+  }
+
+  /** Choc : décélération brutale de la caisse (hors téléportation). */
+  private detectImpact(s: AudioState, t: number, dt: number) {
+    const v = s.velocity, p = s.position;
+    const lv = this.lastVel, lp = this.lastPos;
+    this.lastVel = v ? { ...v } : null;
+    this.lastPos = p ? { ...p } : null;
+    if (!v || !lv || dt <= 0 || dt > 0.1) return;
+    if (p && lp && Math.hypot(p.x - lp.x, p.y - lp.y, p.z - lp.z) > 6) return;
+    const acc = Math.hypot(v.x - lv.x, v.y - lv.y, v.z - lv.z) / dt;
+    if (acc < 40 || t - this.impactAt < 0.3) return;
+    this.impactAt = t;
+    if (!this.muted) this.impact(Math.min(1, (acc - 40) / 140));
+  }
+
+  /** Bruit de choc synthétique : impact sourd, froissement de tôle et résonances métalliques. */
+  private impact(strength: number) {
+    const ctx = this.ctx!;
+    const t = ctx.currentTime;
+    const out = ctx.createGain();
+    out.gain.value = 0.25 + strength * 0.55;
+    out.connect(this.master);
+    const burst = (type: BiquadFilterType, f: number, q: number, level: number, decay: number) => {
+      const src = ctx.createBufferSource();
+      src.buffer = this.noise;
+      const fl = ctx.createBiquadFilter();
+      fl.type = type;
+      fl.frequency.value = f;
+      fl.Q.value = q;
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0, t);
+      g.gain.linearRampToValueAtTime(level, t + 0.003);
+      g.gain.setTargetAtTime(0, t + 0.003, decay / 4);
+      src.connect(fl).connect(g).connect(out);
+      src.start(t, Math.random() * 1.5);
+      src.stop(t + decay * 1.5);
+    };
+    burst('lowpass', 260, 0.8, 1.6, 0.35); // masse de la caisse
+    burst('bandpass', 2300, 1.2, 0.5 * strength + 0.15, 0.12); // tôle froissée
+    for (const f of [430, 1170, 2650]) burst('bandpass', f * (0.9 + Math.random() * 0.2), 35, 2.2, 0.45); // résonances
+    const thump = ctx.createOscillator();
+    thump.frequency.setValueAtTime(70, t);
+    thump.frequency.exponentialRampToValueAtTime(32, t + 0.18);
+    const tg = ctx.createGain();
+    tg.gain.setValueAtTime(0.9, t);
+    tg.gain.setTargetAtTime(0, t, 0.05);
+    thump.connect(tg).connect(out);
+    thump.start(t);
+    thump.stop(t + 0.4);
   }
 
   toggleMute() { this.muted = !this.muted; }

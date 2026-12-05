@@ -56,5 +56,6 @@ sont servies en priorité par le site.
 - Bibliothèques : Three.js (MIT), Rapier (Apache-2.0).
 - Aucun asset propriétaire : véhicule, arbres et matériaux sont générés procéduralement.
 - Sons : enregistrements libres de Wikimedia Commons, détail et licences dans `public/audio/CREDITS.md`.
-  Pour en changer, modifiez `scripts/audio/sources.json` : le workflow « Sons (licences libres) » revérifie la licence,
-  découpe des boucles sans couture et régénère `public/audio/`.
+  Les boucles moteur (en charge / hors charge, plusieurs régimes) sont produites par
+  `python3 scripts/audio/engine.py <enregistrement Seat Ibiza>` à partir du fichier Commons crédité.
+  L'ambiance de ville vient de `scripts/audio/sources.json` (workflow « Sons (licences libres) »).

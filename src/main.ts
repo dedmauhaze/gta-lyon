@@ -158,7 +158,7 @@ async function main() {
     const q = car.quaternion;
     cam.update(dt, p, q, car.speed, car.body);
     r.updateSun(p);
-    audio.update({ rpm: car.rpm, throttle: input.throttle, speed: car.speed, slip: car.slip });
+    audio.update({ rpm: car.rpm, throttle: input.throttle, speed: car.speed, slip: car.slip, velocity: car.body.linvel(), position: p });
 
     r.render();
 
