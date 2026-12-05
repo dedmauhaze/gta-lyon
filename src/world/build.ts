@@ -713,7 +713,8 @@ export function buildProps(roads: RoadData[], buildings: BuildingData[], g: Heig
           const t = nextBol - dist, x = ax + tx * t, z = az + tz * t, o = r.w / 2 + 0.3;
           put(x + nx * o, z + nz * o, yaw, PROP.bollard);
           put(x - nx * o, z - nz * o, yaw, PROP.bollard);
-          nextBol += 1.7;
+          // Rangées de potelets (≈ 12 m) séparées par des trouées (entrées d'immeubles, passages).
+          nextBol += Math.floor(nextBol / 12) % 3 === 2 ? 24 : 1.7;
         }
       } else nextBol = dist + len;
       dist += len;

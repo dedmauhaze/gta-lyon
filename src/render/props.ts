@@ -87,7 +87,8 @@ export function createPropMaterials(): THREE.Material[] {
   // Feux tricolores : couleur > 1 = toujours allumé ; lanternes : allumées la nuit.
   const always = step(1.01, max(c.r, c.g));
   glow.colorNode = vec4(c.rgb.min(1), 1);
-  glow.emissiveNode = c.rgb.mul(mix(nightFactor.mul(3.5), float(1.2), always));
+  // Feux éteints (couleurs sombres) : aucune lueur, même la nuit.
+  glow.emissiveNode = c.rgb.mul(mix(nightFactor.mul(3.5).mul(step(0.5, c.r)), float(1.2), always));
   glow.maskNode = nearMask();
   return [body, glow];
 }

@@ -362,7 +362,7 @@ export function createRailMaterial(): THREE.MeshStandardNodeMaterial {
  * de feuillage (texture CC0 avec opacité), orientées au hasard dans un ellipsoïde. Attribut `part` : 0 bois, 1 feuilles.
  */
 export function createTreeGeometry(): THREE.BufferGeometry {
-  const pos: number[] = [], nrm: number[] = [], uvs: number[] = [], part: number[] = [];
+  const pos: number[] = [], nrm: number[] = [], uvs: number[] = [], part: number[] = [], cuv: number[] = [];
   let seed = 7;
   const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
   let leafRep = 4;
@@ -380,9 +380,11 @@ export function createTreeGeometry(): THREE.BufferGeometry {
         nrm.push(nx / l, ny / l, nz / l);
         // Atlas de 4 feuilles répété : feuilles d'environ 25 cm, décalage aléatoire par grappe.
         uvs.push(U[k * 2] * leafRep + uvOff[0], U[k * 2 + 1] * leafRep + uvOff[1]);
+        cuv.push(p === 2 ? 0.5 : U[k * 2], p === 2 ? 0.5 : U[k * 2 + 1]);
       } else {
         nrm.push(N[k * 3], N[k * 3 + 1], N[k * 3 + 2]);
         uvs.push(U[k * 2], U[k * 2 + 1]);
+        cuv.push(0.5, 0.5);
       }
       part.push(p);
     }
@@ -413,7 +415,7 @@ export function createTreeGeometry(): THREE.BufferGeometry {
     let x = 0, y = 0, z = 0;
     do { x = rnd() * 2 - 1; y = rnd() * 2 - 1; z = rnd() * 2 - 1; } while (x * x + y * y + z * z > 1);
     const size = 1.6 + rnd() * 0.8;
-    leafRep = size / 0.75; // 2 feuilles par répétition → ~35 cm par feuille (platane)
+    leafRep = size / 0.45; // feuillage plus fin et plus dense (moins d'effet « pixels » de loin)
     uvOff[0] = rnd(); uvOff[1] = rnd();
     for (const rot of [0, Math.PI / 2]) {
       const q = new THREE.PlaneGeometry(size, size);
@@ -429,6 +431,7 @@ export function createTreeGeometry(): THREE.BufferGeometry {
   g.setAttribute('normal', new THREE.Float32BufferAttribute(nrm, 3));
   g.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
   g.setAttribute('part', new THREE.Float32BufferAttribute(part, 1));
+  g.setAttribute('cuv', new THREE.Float32BufferAttribute(cuv, 2));
   g.computeBoundingSphere();
   return g;
 }
@@ -439,19 +442,23 @@ export function createTreeMaterial(): THREE.MeshStandardNodeMaterial {
   const isLeaf = step(0.5, part);
   const isCore = step(1.5, part);
   const bark = texture(tex('bark', 'color'), uv()).rgb;
-  const leafTex = texture(tex('leaves', 'color'), uv());
-  const alpha = texture(tex('leaves', 'opacity'), uv()).r;
+  // Feuillage procédural : touffes organiques par bruit (pas de motif répété de l'atlas de feuilles).
+  const lu = uv();
+  const n1 = mx_noise_float(vec3(lu.mul(1.4), 3.1)), n2 = mx_noise_float(vec3(lu.mul(3.6), 7.7));
+  // Bords des cartes arrondis : plus de silhouettes carrées.
+  const edge = smoothstep(0.25, 0.5, length(attribute('cuv', 'vec2').sub(0.5)));
+  const foliage = n1.mul(0.65).add(n2.mul(0.35)).sub(edge.mul(0.9));
   // Variation de teinte par arbre et par grappe (saison, exposition).
   const tint = mx_noise_float(positionWorld.mul(0.35)).mul(0.18).add(1);
   // Occlusion approximative : le bas et l'intérieur du houppier sont plus sombres.
   const crownAO = smoothstep(3.2, 7.2, positionLocal.y).mul(0.45).add(0.55);
-  const leafCol = leafTex.rgb.mul(vec3(0.78, 0.88, 0.62)).mul(tint).mul(crownAO).mul(mix(float(1), float(0.5), isCore));
+  const green = mix(vec3(0.13, 0.22, 0.06), vec3(0.34, 0.46, 0.14), n2.mul(0.5).add(0.5).add(n1.mul(0.3)).clamp(0, 1));
+  const leafCol = green.mul(tint).mul(crownAO).mul(mix(float(1), float(0.4), isCore));
   m.colorNode = vec4(mix(bark, leafCol, isLeaf), 1);
-  m.roughnessNode = mix(float(0.9), float(0.7), isLeaf);
-  // Feuillage : découpe par la carte d'opacité ; normales arrondies pour un houppier volumique.
-  // Seuil abaissé avec la distance : les mipmaps diluent l'opacité des feuilles (sinon houppier en pointillés).
-  const thr = mix(float(0.5), float(0.12), smoothstep(6, 45, camDist()));
-  m.maskNode = nearMask().and(isLeaf.lessThan(0.5).or(isCore.greaterThan(0.5)).or(alpha.greaterThan(thr)));
+  m.roughnessNode = mix(float(0.9), float(0.75), isLeaf);
+  // Découpe : plus couvrante au loin (le houppier reste plein, sans pointillés).
+  const thr = mix(float(0.02), float(-0.25), smoothstep(8, 60, camDist()));
+  m.maskNode = nearMask().and(isLeaf.lessThan(0.5).or(isCore.greaterThan(0.5)).or(foliage.greaterThan(thr)));
   return m;
 }
 
