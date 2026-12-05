@@ -97,6 +97,11 @@ else:
                 parts.append(o)
     print('Roues par forme :', len(rounds), 'pièces rondes,', len(parts), 'pièces au total')
 
+# Pièces trop hautes pour une roue (ailes, garde-boue nommés « wheel… ») : rendues à la caisse.
+hs = sorted(bbox([o])[1].z - bbox([o])[0].z for o in parts)
+big = [h for h in hs if h > 0.3]
+med = big[len(big) // 2] if big else 1
+parts = [o for o in parts if bbox([o])[1].z - bbox([o])[0].z <= 1.3 * med]
 wheels = {}
 for o in parts:
     a, b = bbox([o]); m = (a + b) / 2
