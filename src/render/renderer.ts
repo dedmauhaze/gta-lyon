@@ -130,7 +130,11 @@ export class Renderer {
     // Bloom sur la composante émissive (phares, vitrines) + un peu sur la scène (reflets du soleil).
     const bloomStrength = this.quality === 'low' ? 0 : 1;
     let out: any = color;
-    if (bloomStrength) out = color.add(bloom(glow, 0.9, 0.5, 0));
+    if (bloomStrength) {
+      out = color.add(bloom(glow, 0.9, 0.5, 0));
+      // Halo des hautes lumières (ciel près du soleil, reflets sur les vitres et la carrosserie).
+      if (this.quality === 'high' || this.quality === 'medium') out = out.add(bloom(color, 0.22, 0.6, 0.9));
+    }
     this.pipeline = new THREE.RenderPipeline(this.renderer);
     // Anti-crénelage FXAA appliqué après tone mapping (sortie sRGB).
     this.pipeline.outputColorTransform = false;
@@ -161,12 +165,12 @@ export class Renderer {
     this.envSky.sunPosition.value.copy(this.sunDir);
 
     const day = THREE.MathUtils.smoothstep(this.sunDir.y, -0.08, 0.12);
-    const golden = 1 - THREE.MathUtils.smoothstep(this.sunDir.y, 0.05, 0.35);
-    const sunColor = new THREE.Color(1, 0.98, 0.94).lerp(new THREE.Color(1, 0.62, 0.36), golden);
+    const golden = 1 - THREE.MathUtils.smoothstep(this.sunDir.y, 0.08, 0.45);
+    const sunColor = new THREE.Color(1, 0.97, 0.92).lerp(new THREE.Color(1, 0.66, 0.38), golden);
     this.sun.color.copy(sunColor);
     // Soleil franc et ombres marquées, ciel plus discret : contraste lumière/ombre « carte postale ».
-    this.sun.intensity = 3.4 * day;
-    this.hemi.intensity = 0.12 + 0.28 * day;
+    this.sun.intensity = (3.4 + 0.8 * golden) * day;
+    this.hemi.intensity = 0.1 + 0.24 * day;
     this.hemi.color.set(0x8fa6cc).lerp(new THREE.Color(0xd4dcf0), day);
     nightFactor.value = 1 - THREE.MathUtils.smoothstep(this.sunDir.y, -0.1, 0.06);
 

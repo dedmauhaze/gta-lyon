@@ -44,7 +44,7 @@ async function main() {
   }
   const savedQuality = (() => { try { return localStorage.getItem('quality') as Quality | null; } catch { return null; } })();
   if (savedQuality && savedQuality !== r.quality) r.setQuality(savedQuality);
-  r.setHour(Number(new URLSearchParams(location.search).get("h")) || 17);
+  r.setHour(Number(new URLSearchParams(location.search).get("h")) || 17.5);
 
   const anisotropy = r.renderer.getMaxAnisotropy?.() ?? 8;
   setLoading('Chargement des matériaux…', 0.12);

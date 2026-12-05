@@ -41,7 +41,7 @@ const settle = async (max = 90) => {
 };
 
 try {
-  await page.goto(`${url}?h=17`);
+  await page.goto(`${url}?h=17.5`);
   await page.waitForSelector('#start:not([hidden])', { timeout: 300_000 });
   await shot('00-loading-done');
   await page.click('#start');
