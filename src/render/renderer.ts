@@ -4,6 +4,7 @@ import { ao } from 'three/addons/tsl/display/GTAONode.js';
 import { bloom } from 'three/addons/tsl/display/BloomNode.js';
 import { fxaa } from 'three/addons/tsl/display/FXAANode.js';
 import { ssr } from 'three/addons/tsl/display/SSRNode.js';
+import { CSMShadowNode } from 'three/addons/csm/CSMShadowNode.js';
 import { SkyMesh } from 'three/addons/objects/SkyMesh.js';
 import { nightFactor } from './materials.ts';
 
@@ -12,6 +13,8 @@ export type Quality = 'low' | 'medium' | 'high';
 const SHADOW_RANGE = 70;
 /** Reflets en espace écran : qualité haute uniquement (forçables avec ?ssr=1, désactivables avec ?ssr=0). */
 const SSR_PARAM = new URLSearchParams(location.search).get('ssr');
+/** Ombres en cascades (qualité haute), désactivables avec ?csm=0. */
+const CSM_ON = new URLSearchParams(location.search).get('csm') !== '0';
 
 /** Masque flou : c + k·(4c − voisins), borné pour éviter les halos. */
 function sharpen(node: any, k: number) {
@@ -35,6 +38,7 @@ export class Renderer {
   readonly hemi = new THREE.HemisphereLight(0xbfd6ff, 0x6b5a48, 0.6);
   readonly sky = new SkyMesh();
   private pipeline!: THREE.RenderPipeline;
+  private csm: CSMShadowNode | null = null;
   private pmrem!: THREE.PMREMGenerator;
   private envScene = new THREE.Scene();
   private envSky = new SkyMesh();
@@ -95,9 +99,17 @@ export class Renderer {
     this.quality = q;
     const dpr = Math.min(devicePixelRatio, q === 'high' ? 2 : q === 'medium' ? 1.5 : 1);
     this.renderer.setPixelRatio(dpr);
-    const size = q === 'high' ? 4096 : q === 'medium' ? 2048 : 1024;
+    // Qualité haute : ombres en cascades (3 × 2048) jusqu'à 450 m — les immeubles lointains projettent aussi
+    // leurs ombres sur les rues ; sinon une seule carte centrée sur la voiture (70 m).
+    const csm = q === 'high' && CSM_ON;
+    const size = csm ? 2048 : q === 'medium' ? 2048 : 1024;
     this.sun.shadow.mapSize.set(size, size);
     this.sun.shadow.map?.setSize(size, size);
+    if (csm && !this.csm) {
+      this.csm = new CSMShadowNode(this.sun, { cascades: 3, maxFar: 450, mode: 'practical', lightMargin: 160 });
+      this.csm.fade = true;
+    }
+    (this.sun.shadow as unknown as { shadowNode: unknown }).shadowNode = csm ? this.csm : null;
     const cam = this.sun.shadow.camera;
     cam.left = cam.bottom = -SHADOW_RANGE;
     cam.right = cam.top = SHADOW_RANGE;
