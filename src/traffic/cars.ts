@@ -9,6 +9,7 @@ import type { Agents } from './agents.ts';
 
 /** Véhicule PNJ. Repère : cap 0 = +z, position au sol (centre de la caisse). */
 export interface NpcCar {
+  id: number;
   x: number; z: number; y: number;
   yaw: number; pitch: number;
   v: number;
@@ -152,6 +153,7 @@ class CarRenderer {
 export class CarTraffic {
   readonly cars: NpcCar[] = [];
   readonly renderer: CarRenderer;
+  private nextId = 0;
 
   constructor(private world: RAPIER.World, private R: typeof RAPIER, readonly max: number) {
     this.renderer = new CarRenderer(max);
@@ -177,6 +179,7 @@ export class CarTraffic {
     this.world.createCollider(this.R.ColliderDesc.cuboid(0.88 * vr.sx, 0.62 * vr.sy, 2.1 * vr.sz).setTranslation(0, 0.12 * vr.sy, 0).setFriction(0.6), body);
     const v = SPEED_LIMIT[h.c] * 0.6;
     const car: NpcCar = {
+      id: this.nextId++,
       x, z, y: h.ya + (h.yb - h.ya) * (t / h.len), yaw: Math.atan2(h.ux, h.uz), pitch: 0, v,
       path: [h.id], frac, temper: 0.88 + Math.random() * 0.2, color: CAR_COLORS[Math.floor(Math.random() * CAR_COLORS.length)], variant,
       wait: 0, spin: 0, body, zebra: null, zebraDist: Infinity, samples: [], dead: false, gone: false, ended: false,
@@ -326,7 +329,13 @@ export class CarTraffic {
         const rx = ox - car.x, rz = oz - car.z;
         const dist2 = rx * rx + rz * rz;
         if (dist2 > (LOOK + 5) ** 2 || rx * fx + rz * fz < -1) return;
-        const k = nearestSample(S, ox, oz, 1.9);
+        // Centre, avant et arrière : une voiture en travers barre la voie même si son centre est à côté.
+        const ofx0 = Math.sin(oyaw) * 1.8, ofz0 = Math.cos(oyaw) * 1.8;
+        let k = nearestSample(S, ox, oz, 1.9);
+        for (const sgn of [1, -1]) {
+          const kk = nearestSample(S, ox + ofx0 * sgn, oz + ofz0 * sgn, 1.3);
+          if (kk >= 0 && (k < 0 || kk < k)) k = kk;
+        }
         if (k < 0) return;
         const along = S[k * 3 + 2];
         const ofx = Math.sin(oyaw), ofz = Math.cos(oyaw);
@@ -335,6 +344,11 @@ export class CarTraffic {
         const dot = (ofx * sx + ofz * sz) / sl;
         // Sens opposé : seulement s'il est dans notre voie, et pas indéfiniment (évite les face-à-face bloqués).
         if (dot < -0.6 && (nearestSample(S, ox, oz, 0.9) < 0 || car.wait > 12)) return;
+        // Même sens (file, insertion) : seul celui qui est devant compte ; à hauteur égale, priorité fixe.
+        if (dot >= 0.6 && other) {
+          const rel = rx * fx + rz * fz;
+          if (rel < 0 || (rel < 1 && other.id > car.id)) return;
+        }
         if (Math.abs(dot) < 0.6 && !isPlayer && other) {
           // Conflit en carrefour : le plus proche du point de conflit passe ; délai de grâce contre les blocages.
           const theirs = Math.hypot(S[k * 3] - ox, S[k * 3 + 1] - oz);
