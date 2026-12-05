@@ -1,4 +1,18 @@
 {
+ "engine": [
+  {
+   "file": "engine-1800.flac",
+   "rpm": 1815
+  },
+  {
+   "file": "engine-3450.flac",
+   "rpm": 3456
+  },
+  {
+   "file": "engine-4050.flac",
+   "rpm": 4044
+  }
+ ],
  "credits": [
   {
    "title": "Seat Ibiza - engine and exhaust sound (YouTube nfhooHn6Mqw).opus",
@@ -13,65 +27,5 @@
    "url": "https://commons.wikimedia.org/wiki/File:Sunday_in_the_city_street_noise1.ogg"
   }
  ],
- "city": "city.flac",
- "engineOn": [
-  {
-   "file": "engine-idle.flac",
-   "rpm": 906
-  },
-  {
-   "file": "engine-on-2900.flac",
-   "rpm": 2900
-  },
-  {
-   "file": "engine-on-3200.flac",
-   "rpm": 3200
-  },
-  {
-   "file": "engine-on-3450.flac",
-   "rpm": 3450
-  },
-  {
-   "file": "engine-on-3750.flac",
-   "rpm": 3750
-  },
-  {
-   "file": "engine-on-4050.flac",
-   "rpm": 4050
-  },
-  {
-   "file": "engine-on-4350.flac",
-   "rpm": 4350
-  },
-  {
-   "file": "engine-on-4600.flac",
-   "rpm": 4600
-  }
- ],
- "engineOff": [
-  {
-   "file": "engine-idle.flac",
-   "rpm": 906
-  },
-  {
-   "file": "engine-off-2200.flac",
-   "rpm": 2200
-  },
-  {
-   "file": "engine-off-2500.flac",
-   "rpm": 2500
-  },
-  {
-   "file": "engine-off-2800.flac",
-   "rpm": 2800
-  },
-  {
-   "file": "engine-off-3050.flac",
-   "rpm": 3050
-  },
-  {
-   "file": "engine-off-3350.flac",
-   "rpm": 3350
-  }
- ]
+ "city": "city.flac"
 }
