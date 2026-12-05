@@ -82,5 +82,8 @@ sont servies en priorité par le site.
 ## Crédits des assets
 
 - Voiture : « Car Concept », Eric Chadwick / Darmstadt Graphics Group GmbH (2024), CC BY 4.0 — d'après un modèle du domaine public de Unity Fan ; source : KhronosGroup/glTF-Sample-Assets. Logos retirés, textures recompressées (`public/models/car.glb`).
+- Voitures de la circulation : même modèle, version allégée générée par `scripts/npc_car.py` (`public/models/npc-car.glb`), CC BY 4.0.
+- Véhicules PNJ : modèles Sketchfab sous licence CC BY 4.0 (marques fictives), téléchargés et vérifiés par `.github/workflows/cars.yml` (`scripts/sketchfab.py`, liste dans `scripts/sketchfab-cars.txt`, secret `SKETCHFAB_TOKEN`) puis réorientés, mis à l'échelle et allégés par `scripts/sketchfab_car.py` ; titres, auteurs et liens dans `public/models/traffic/CREDITS.txt`.
+- Piétons : 12 avatars de la Microsoft Rocketbox Avatar Library, © 2020 Microsoft, licence MIT (texte complet dans `public/models/peds/LICENSE.txt`) ; source : microsoft/Microsoft-Rocketbox. Squelette réduit, maillage allégé, atlas de textures et animations de marche/attente reciblées par `scripts/pedestrians.py`.
 - Textures de matériaux : ambientCG (CC0).
 - Données : © contributeurs OpenStreetMap (ODbL), IGN (Licence Ouverte Etalab), Métropole de Lyon (Licence Ouverte).

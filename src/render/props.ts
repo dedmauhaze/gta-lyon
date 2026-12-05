@@ -1,5 +1,5 @@
 import * as THREE from 'three/webgpu';
-import { abs, float, floor, hash, instanceIndex, max, mix, step, uniformArray, varying, vec3, vec4, vertexColor } from 'three/tsl';
+import { abs, float, floor, fract, sin, instanceIndex, max, mix, step, varying, vec3, vec4, vertexColor } from 'three/tsl';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { nearMask, nightFactor } from './materials.ts';
 
@@ -103,63 +103,95 @@ function loft(rings: number[][][]): THREE.BufferGeometry {
 }
 
 /**
- * Voiture en stationnement (≈ 700 triangles) : carrosserie teintée par instance (blanc ici), vitrage sombre,
- * roues, feux. Repère : avant vers +z, sol à y = 0.
+ * Voitures en stationnement (≈ 1 500 triangles) : trois gabarits (citadine à hayon, berline à malle, SUV), carrosserie
+ * blanche teintée par instance, vitrage sombre, boucliers en plastique noir, rétroviseurs, roues, feux.
+ * Repère : avant vers +z, sol à y = 0.
  */
-function parkedCar(): THREE.BufferGeometry {
-  const PAINT = [1, 1, 1], GLASS = [0.05, 0.06, 0.07], TYRE = [0.035, 0.035, 0.035];
-  const N = 22, M = 12, WZ = [1.32, -1.3];
+const CAR_SHAPES = [
+  { L: 3.95, hw: 0.84, belt: 0.95, roof: 1.48, bot: 0.27, wr: 0.31, cabBack: -1.78, roofBack: -1.5, roofFront: 0.2, cabFront: 0.95, trunk: false },
+  { L: 4.65, hw: 0.9, belt: 0.97, roof: 1.44, bot: 0.25, wr: 0.32, cabBack: -1.55, roofBack: -0.95, roofFront: 0.35, cabFront: 1.2, trunk: true },
+  { L: 4.5, hw: 0.94, belt: 1.1, roof: 1.74, bot: 0.36, wr: 0.37, cabBack: -2.08, roofBack: -1.92, roofFront: 0.45, cabFront: 1.3, trunk: false },
+];
+export const CAR_VARIANTS = CAR_SHAPES.length;
+
+function parkedCar(v: number): THREE.BufferGeometry {
+  const S = CAR_SHAPES[v];
+  const PAINT = [1, 1, 1], GLASS = [0.05, 0.06, 0.07], TYRE = [0.035, 0.035, 0.035], PLASTIC = [0.08, 0.08, 0.085];
+  const half = S.L / 2;
+  const N = 34, M = 20, WZ = [half - 0.88, -half + 0.82];
+  const hoodZ = S.cabFront - 0.05;
+  const top = (z: number) => {
+    if (z > hoodZ) return S.belt - 0.2 * Math.pow((z - hoodZ) / (half - hoodZ), 1.5);
+    if (S.trunk && z < S.cabBack) return S.belt + 0.03 - 0.08 * Math.pow((S.cabBack - z) / (S.cabBack + half), 2);
+    return S.belt + 0.01;
+  };
   const rings: number[][][] = [];
   for (let i = 0; i <= N; i++) {
-    const t = i / N, z = -2.1 + t * 4.2;
-    const endR = Math.sin(Math.min(1, Math.min(t, 1 - t) * 8) * Math.PI / 2); // arrondi aux extrémités
-    const hw = 0.86 * (0.84 + 0.16 * endR) * (1 - 0.04 * Math.pow(2 * t - 1, 2));
-    // Capot plongeant à l'avant, malle à l'arrière.
-    const top = z > 0.8 ? 0.94 - 0.2 * Math.pow((z - 0.8) / 1.3, 1.6) : z < -1.45 ? 0.98 - 0.12 * Math.pow((-1.45 - z) / 0.65, 2) : 0.96 + 0.02 * (z < 0 ? 1 : 0);
-    // Passages de roues : le bas de caisse remonte au-dessus de chaque roue.
-    let bot = 0.26 + 0.08 * (1 - endR);
-    for (const zw of WZ) { const d = Math.abs(z - zw); if (d < 0.45) bot = Math.max(bot, 0.3 + Math.sqrt(0.45 * 0.45 - d * d) * 0.85); }
+    const t = i / N, z = -half + t * S.L;
+    const endR = Math.sin(Math.min(1, Math.min(t, 1 - t) * 9) * Math.PI / 2); // arrondi aux extrémités
+    const hw = S.hw * (0.82 + 0.18 * endR) * (1 - 0.035 * Math.pow(2 * t - 1, 2));
+    const tp = top(z) - 0.06 * (1 - endR);
+    let bot = S.bot + 0.1 * (1 - endR);
+    for (const zw of WZ) { const d = Math.abs(z - zw); const R = S.wr + 0.1; if (d < R) bot = Math.max(bot, S.wr + 0.02 + Math.sqrt(R * R - d * d) * 0.82); }
     const ring: number[][] = [];
     for (let j = 0; j < M; j++) {
       const a = (j / M) * Math.PI * 2;
-      const c = Math.cos(a), s = Math.sin(a);
-      const ex = Math.sign(c) * Math.pow(Math.abs(c), 0.4), ey = Math.sign(s) * Math.pow(Math.abs(s), 0.4);
-      ring.push([ex * hw, (top + bot) / 2 + ey * (top - bot) / 2, z]);
+      const c = Math.cos(a), sn = Math.sin(a);
+      // Section en « super-ellipse » : flancs presque droits, arêtes adoucies ; épaule plus marquée en haut.
+      const ex = Math.sign(c) * Math.pow(Math.abs(c), 0.32), ey = Math.sign(sn) * Math.pow(Math.abs(sn), 0.45);
+      const shoulder = sn > 0 ? 1 - 0.07 * Math.pow(sn, 6) : 1;
+      ring.push([ex * hw * shoulder, (tp + bot) / 2 + ey * (tp - bot) / 2, z]);
     }
     rings.push(ring);
   }
-  // Habitacle : vitrage (lunette, vitres, pare-brise) en trapèze, pavillon peint par-dessus.
-  const roofY = (z: number) => z < -1.0 ? 0.94 + 0.52 * Math.min(1, (z + 1.42) / 0.42) : z > 0.15 ? 1.46 - 0.52 * Math.min(1, (z - 0.15) / 0.75) : 1.46;
+  // Habitacle : vitrage en trapèze (base enfouie dans la caisse), pavillon peint par-dessus.
+  const roofY = (z: number) => {
+    if (z < S.roofBack) return S.belt + (S.roof - S.belt) * Math.max(0, (z - S.cabBack) / (S.roofBack - S.cabBack));
+    if (z > S.roofFront) return S.roof - (S.roof - S.belt) * Math.min(1, (z - S.roofFront) / (S.cabFront - S.roofFront));
+    return S.roof;
+  };
   const cab: number[][][] = [];
-  const C = 12;
+  const C = 16, cw = S.hw - 0.06;
   for (let i = 0; i <= C; i++) {
-    const z = -1.42 + (i / C) * 2.32;
-    const y = Math.max(0.95, roofY(z));
-    const k = (y - 0.94) / 0.52;
-    // Base de l'habitacle enfouie dans la caisse (plus étroite, plus basse) : aucune surface coplanaire avec la
-    // carrosserie, donc pas de scintillement peinture/vitrage.
-    cab.push([[0.72, 0.86, z], [0.79 - 0.14 * k, y, z], [-(0.79 - 0.14 * k), y, z], [-0.72, 0.86, z]]);
+    const z = S.cabBack + (i / C) * (S.cabFront - S.cabBack);
+    const y = Math.max(S.belt + 0.01, roofY(z));
+    const k = (y - S.belt) / (S.roof - S.belt);
+    cab.push([[cw - 0.08, S.belt - 0.08, z], [cw - 0.15 * k, y, z], [-(cw - 0.15 * k), y, z], [-(cw - 0.08), S.belt - 0.08, z]]);
   }
+  const rl = S.roofFront - S.roofBack, rw = 2 * (cw - 0.15) - 0.06;
   const parts: Part[] = [
     [loft(rings), PAINT, 0],
     [loft(cab), GLASS, 0],
-    [at(new THREE.BoxGeometry(1.2, 0.04, 1.04), 0, 1.47, -0.43), PAINT, 0], // pavillon
+    [at(new THREE.BoxGeometry(rw, 0.04, rl - 0.06), 0, S.roof + 0.01, (S.roofFront + S.roofBack) / 2), PAINT, 0], // pavillon
   ];
-  for (const [x, z] of [[0.76, WZ[0]], [-0.76, WZ[0]], [0.76, WZ[1]], [-0.76, WZ[1]]]) {
-    parts.push([at(new THREE.CylinderGeometry(0.32, 0.32, 0.2, 14).rotateZ(Math.PI / 2), x, 0.32, z), TYRE, 0]);
-    parts.push([at(new THREE.CylinderGeometry(0.2, 0.2, 0.21, 8).rotateZ(Math.PI / 2), x, 0.32, z), [0.5, 0.51, 0.53], 0]);
+  // Boucliers en plastique noir, calandre, rétroviseurs.
+  for (const zs of [1, -1]) {
+    parts.push([at(new THREE.BoxGeometry(S.hw * 1.72, 0.17, 0.12), 0, S.bot + 0.14, zs * (half - 0.05)), PLASTIC, 0]);
   }
-  for (const x of [0.52, -0.52]) {
-    parts.push([at(new THREE.BoxGeometry(0.36, 0.09, 0.08), x, 0.74, 1.99), [0.86, 0.86, 0.82], 0]); // phares
-    parts.push([at(new THREE.BoxGeometry(0.36, 0.1, 0.08), x, 0.84, -2.02), [0.55, 0.03, 0.03], 0]); // feux
+  parts.push([at(new THREE.BoxGeometry(S.hw * 0.9, 0.14, 0.05), 0, S.belt - 0.3, half - 0.04), PLASTIC, 0]);
+  for (const x of [1, -1]) {
+    parts.push([at(new THREE.BoxGeometry(0.16, 0.1, 0.07), x * (cw + 0.04), S.belt + 0.08, S.cabFront - 0.18), PAINT, 0]);
   }
-  parts.push([at(new THREE.BoxGeometry(0.5, 0.11, 0.03), 0, 0.5, 2.08), [0.84, 0.84, 0.82], 0]); // plaques
-  parts.push([at(new THREE.BoxGeometry(0.5, 0.11, 0.03), 0, 0.58, -2.1), [0.84, 0.84, 0.82], 0]);
+  for (const [x, z] of [[1, WZ[0]], [-1, WZ[0]], [1, WZ[1]], [-1, WZ[1]]]) {
+    const wx = x * (S.hw - 0.1);
+    parts.push([at(new THREE.CylinderGeometry(S.wr, S.wr, 0.21, 18).rotateZ(Math.PI / 2), wx, S.wr, z), TYRE, 0]);
+    parts.push([at(new THREE.CylinderGeometry(S.wr * 0.62, S.wr * 0.62, 0.22, 10).rotateZ(Math.PI / 2), wx, S.wr, z), [0.5, 0.51, 0.53], 0]);
+  }
+  for (const x of [1, -1]) {
+    parts.push([at(new THREE.BoxGeometry(0.34, 0.09, 0.08), x * (S.hw - 0.3), S.belt - 0.16, half - 0.06), [0.86, 0.86, 0.82], 0]); // phares
+    parts.push([at(new THREE.BoxGeometry(0.34, 0.1, 0.08), x * (S.hw - 0.28), S.belt - 0.08, -half + 0.04), [0.55, 0.03, 0.03], 0]); // feux
+  }
+  parts.push([at(new THREE.BoxGeometry(0.5, 0.11, 0.03), 0, S.bot + 0.3, half + 0.02), [0.84, 0.84, 0.82], 0]); // plaques
+  parts.push([at(new THREE.BoxGeometry(0.5, 0.11, 0.03), 0, S.belt - 0.38, -half - 0.01), [0.84, 0.84, 0.82], 0]);
   return assemble(parts);
 }
 
+export function createParkedCarGeometries(): THREE.BufferGeometry[] {
+  return CAR_SHAPES.map((_, v) => parkedCar(v));
+}
+
 export function createPropGeometries(): THREE.BufferGeometry[] {
-  return [lamp(), bollard(), signal(), bench(), parkedCar()];
+  return [lamp(), bollard(), signal(), bench(), parkedCar(0)];
 }
 
 /** Teintes courantes du parc automobile (blanc, gris, noir, argent, bleu, rouge…), en linéaire. */
@@ -191,9 +223,10 @@ export function createParkedCarMaterial(): THREE.Material {
   const isGlass = step(0.065, vc.b).mul(step(vc.b, 0.075)).mul(step(vc.r, 0.055));
   const isTyre = step(vc.r, 0.04);
   const isRim = step(abs(vc.g.sub(0.51)), 0.005);
-  const pal = uniformArray(CAR_COLORS.map((h) => new THREE.Color(h)), 'color');
-  const pick = floor(hash(float(instanceIndex).mul(0.6180339).add(0.37)).mul(CAR_COLORS.length)).toInt();
-  const paintCol = vec3(varying(pal.element(pick)) as any);
+  const pick = varying(floor(fract(sin(float(instanceIndex).mul(12.9898).add(4.1)).mul(43758.5453)).mul(CAR_COLORS.length)));
+  const lin = (h: number) => { const c = new THREE.Color(h); return vec3(c.r, c.g, c.b); };
+  let paintCol: any = lin(CAR_COLORS[0]);
+  CAR_COLORS.forEach((h, i) => { if (i) paintCol = mix(paintCol, lin(h), step(i - 0.5, pick)); });
   m.colorNode = vec4(mix(mix(vc.rgb, vec3(0.012, 0.014, 0.016), isGlass), paintCol, isPaint), 1);
   m.roughnessNode = mix(mix(mix(mix(float(0.55), float(0.32), isPaint), float(0.03), isGlass), float(0.88), isTyre), float(0.28), isRim);
   m.metalnessNode = mix(mix(float(0), float(0.3), isPaint), float(0.9), isRim);

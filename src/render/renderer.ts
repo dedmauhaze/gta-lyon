@@ -1,5 +1,5 @@
 import * as THREE from 'three/webgpu';
-import { pass, mrt, output, emissive, normalView, vec2, vec3, vec4, mix, min, float, convertToTexture, screenUV, screenSize } from 'three/tsl';
+import { pass, mrt, output, emissive, normalView, vec2, vec3, vec4, mix, min, max, exp, pow, dot, normalize, uniform, positionWorld, cameraPosition, fog as fogNodeFn, float, convertToTexture, screenUV, screenSize } from 'three/tsl';
 import { ao } from 'three/addons/tsl/display/GTAONode.js';
 import { denoise } from 'three/addons/tsl/display/DenoiseNode.js';
 import { bloom } from 'three/addons/tsl/display/BloomNode.js';
@@ -7,7 +7,7 @@ import { fxaa } from 'three/addons/tsl/display/FXAANode.js';
 import { ssr } from 'three/addons/tsl/display/SSRNode.js';
 import { CSMShadowNode } from 'three/addons/csm/CSMShadowNode.js';
 import { SkyMesh } from 'three/addons/objects/SkyMesh.js';
-import { nightFactor } from './materials.ts';
+import { nightFactor, sunDirU } from './materials.ts';
 
 export type Quality = 'low' | 'medium' | 'high';
 
@@ -47,6 +47,11 @@ export class Renderer {
   private envTarget: THREE.RenderTarget | null = null;
   private lastEnvHour = -99;
   readonly sunDir = new THREE.Vector3();
+  private readonly fogColor = uniform(new THREE.Color(0xc8d4de));
+  private readonly fogSunColor = uniform(new THREE.Color(0xf0c890));
+  private readonly fogSunDir = uniform(new THREE.Vector3(0, 1, 0));
+  private readonly fogNear = uniform(380);
+  private readonly fogFar = uniform(1700);
   hour = 15;
   quality: Quality = 'medium';
   backendName = '';
@@ -91,6 +96,16 @@ export class Renderer {
     this.scene.add(this.sun, this.sun.target, this.hemi);
 
     this.scene.fog = new THREE.Fog(0xc8d4de, 300, 1150);
+    // Perspective aérienne : brume exponentielle (plus de « mur » linéaire), plus légère en hauteur (les sommets des
+    // tours en sortent), teintée par le soleil dans sa direction (halo chaud au couchant, bleu à l'opposé).
+    const toFrag = positionWorld.sub(cameraPosition);
+    const dist = toFrag.length();
+    const k = float(2.3).div(this.fogFar.sub(this.fogNear));
+    const heightAtt = exp(max(positionWorld.y.sub(cameraPosition.y).sub(15), 0).mul(-0.006));
+    const factor = float(1).sub(exp(max(dist.sub(this.fogNear.mul(0.35)), 0).mul(k).negate())).mul(heightAtt).clamp(0, 0.97);
+    const sunAmt = pow(max(dot(normalize(toFrag), this.fogSunDir), 0), 6);
+    const col = mix(this.fogColor, this.fogSunColor, sunAmt.mul(0.85));
+    (this.scene as unknown as { fogNode: unknown }).fogNode = fogNodeFn(col, factor);
 
     this.setQuality(this.quality);
     this.resize();
@@ -219,6 +234,7 @@ export class Renderer {
     this.hemi.intensity = 0.1 + 0.24 * day;
     this.hemi.color.set(0x8fa6cc).lerp(new THREE.Color(0xd4dcf0), day);
     nightFactor.value = 1 - THREE.MathUtils.smoothstep(this.sunDir.y, -0.1, 0.06);
+    sunDirU.value.copy(this.sunDir);
 
     const fog = this.scene.fog as THREE.Fog;
     // Brume atmosphérique : les lointains se fondent dans le ciel (perspective aérienne).
@@ -226,6 +242,11 @@ export class Renderer {
     fog.far = this.photo ? 3200 : 1700;
     const dayFog = new THREE.Color(0xc5d2dc).lerp(new THREE.Color(0xe0b79a), golden * 0.7);
     fog.color.copy(new THREE.Color(0x0d1320).lerp(dayFog, day));
+    this.fogColor.value.copy(fog.color).lerp(new THREE.Color(0xb4c6d8), 0.35 * day * (1 - golden));
+    this.fogSunColor.value.copy(new THREE.Color(0x0d1320).lerp(new THREE.Color(0xf2d2a8).lerp(new THREE.Color(0xf5b878), golden), day));
+    this.fogSunDir.value.copy(this.sunDir);
+    this.fogNear.value = fog.near;
+    this.fogFar.value = fog.far;
     // Même exposition dans les deux modes : les bâtiments éclairés (hybride) restent cohérents ; le photomaillage est compensé par sa teinte.
     this.renderer.toneMappingExposure = 0.6 + 0.35 * day;
     // Photos prises en plein jour d'été : on les ramène à leur luminosité d'origine le jour,

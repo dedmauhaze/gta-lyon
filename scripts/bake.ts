@@ -8,7 +8,7 @@ import { overpassQuery, processOsm, type OverpassJson } from '../src/data/proces
 import { OVERPASS_ENDPOINTS, WORLD_BOUNDS } from '../src/config.ts';
 
 const AREAS = {
-  presquile: { south: 45.738, west: 4.805, north: 45.778, east: 4.852 },
+  presquile: { south: 45.738, west: 4.805, north: 45.788, east: 4.866 }, // + parc de la Tête d'Or entier
   lyon: WORLD_BOUNDS,
 };
 const arg = process.argv.find((a) => a.startsWith('--area='))?.split('=')[1] ?? 'presquile';
@@ -24,7 +24,7 @@ const [i0, j0] = tileOf(x0, z0);
 const [i1, j1] = tileOf(x1, z1);
 
 async function overpass(q: string): Promise<OverpassJson> {
-  for (let attempt = 0; attempt < 8; attempt++) {
+  for (let attempt = 0; attempt < 12; attempt++) {
     const url = OVERPASS_ENDPOINTS[attempt % OVERPASS_ENDPOINTS.length];
     try {
       const res = await fetch(url, {
@@ -46,6 +46,7 @@ async function overpass(q: string): Promise<OverpassJson> {
 await mkdir(OUT, { recursive: true });
 const exists = (f: URL) => access(f).then(() => true, () => false);
 let n = 0;
+let failed = 0;
 for (let cj = Math.floor(j0 / CHUNK); cj <= Math.floor(j1 / CHUNK); cj++) {
   for (let ci = Math.floor(i0 / CHUNK); ci <= Math.floor(i1 / CHUNK); ci++) {
     const tiles: [number, number][] = [];
@@ -55,7 +56,15 @@ for (let cj = Math.floor(j0 / CHUNK); cj <= Math.floor(j1 / CHUNK); cj++) {
     const span = b0.maxX - b0.minX;
     const ll = boundsToLonLat({ minX: b0.minX, minZ: b0.minZ, maxX: b0.minX + span * CHUNK, maxZ: b0.minZ + span * CHUNK }, 20);
     console.log(`bloc ${ci},${cj}…`);
-    const json = await overpass(overpassQuery(ll.south, ll.west, ll.north, ll.east));
+    let json: OverpassJson;
+    try {
+      json = await overpass(overpassQuery(ll.south, ll.west, ll.north, ll.east));
+    } catch (err) {
+      // Serveurs saturés : on garde les tuiles existantes de ce bloc et on continue.
+      console.warn(`  bloc ${ci},${cj} ignoré : ${err}`);
+      failed++;
+      continue;
+    }
     for (const [i, j] of tiles) {
       const data = processOsm(json, i, j, tileBounds(i, j));
       await writeFile(new URL(`${i}_${j}.json`, OUT), JSON.stringify(data));
@@ -67,4 +76,4 @@ for (let cj = Math.floor(j0 / CHUNK); cj <= Math.floor(j1 / CHUNK); cj++) {
 // Index des tuiles disponibles (utilisé par la grande carte).
 const names = (await readdir(OUT)).filter((f) => /^-?\d+_-?\d+\.json$/.test(f)).map((f) => f.slice(0, -5)).sort();
 await writeFile(new URL('index.json', OUT), JSON.stringify(names));
-console.log(`${n} tuiles écrites dans public/tiles/osm/ (${names.length} au total)`);
+console.log(`${n} tuiles écrites dans public/tiles/osm/ (${names.length} au total), ${failed} bloc(s) ignoré(s)`);

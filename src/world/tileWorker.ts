@@ -4,7 +4,7 @@ import { loadTileData } from '../data/source.ts';
 import { fetchHeights, fetchPointHeight, orthoUrl } from '../data/terrain.ts';
 import { ROAD_CLASS } from '../data/types.ts';
 import {
-  buildBuildings, buildProps, buildRails, carveRoads, buildRoads, buildTerrain, buildTrees, buildWater, carveWater, ColliderAcc, computeWater, waterTester, fillWet, raiseBanks, waterMask,
+  buildBuildings, buildProps, plantGreen, type CanopyFn, buildRails, carveRoads, buildRoads, buildTerrain, buildTrees, buildWater, carveWater, ColliderAcc, computeWater, waterTester, fillWet, raiseBanks, waterMask,
   type BridgeEnds,
 } from './build.ts';
 import type { BuiltTile, GeomArrays } from './buildTypes.ts';
@@ -30,6 +30,50 @@ async function loadOrtho(url: string): Promise<ImageBitmap | null> {
     console.warn('[ortho] indisponible', err);
     return null;
   }
+}
+
+/**
+ * Lit le couvert arboré sur l'orthophoto (≈ 1 m/px) : houppiers = pixels verts et sombres.
+ * Renvoie null si l'image est absente ou uniforme (orthophoto indisponible ou factice).
+ */
+function canopyFrom(ortho: ImageBitmap | null, minX: number, minZ: number, size: number): CanopyFn | null {
+  if (!ortho || typeof OffscreenCanvas === 'undefined') return null;
+  try {
+    const S = 512;
+    const ctx = new OffscreenCanvas(S, S).getContext('2d', { willReadFrequently: true });
+    if (!ctx) return null;
+    ctx.drawImage(ortho, 0, 0, S, S);
+    const px = ctx.getImageData(0, 0, S, S).data;
+    let m = 0, m2 = 0;
+    for (let k = 0; k < px.length; k += 4 * 97) { const l = (px[k] * 0.3 + px[k + 1] * 0.59 + px[k + 2] * 0.11) / 255; m += l; m2 += l * l; }
+    const cnt = Math.ceil(px.length / (4 * 97));
+    m /= cnt;
+    if (m2 / cnt - m * m < 0.0004) return null;
+    return (x, z) => {
+      const cx = Math.floor(((x - minX) / size) * S), cz = Math.floor(((z - minZ) / size) * S);
+      let r = 0, g = 0, b = 0, n = 0;
+      for (let dz = -1; dz <= 1; dz++) for (let dx = -1; dx <= 1; dx++) {
+        const u = Math.min(S - 1, Math.max(0, cx + dx)), v = Math.min(S - 1, Math.max(0, cz + dz));
+        const o = (v * S + u) * 4;
+        r += px[o]; g += px[o + 1]; b += px[o + 2]; n++;
+      }
+      r /= n * 255; g /= n * 255; b /= n * 255;
+      const lum = r * 0.3 + g * 0.59 + b * 0.11;
+      const green = Math.min(1, Math.max(0, (g - Math.max(r, b) * 0.92) * 12));
+      const dark = Math.min(1, Math.max(0, (0.4 - lum) / 0.14));
+      return green * dark;
+    };
+  } catch {
+    return null;
+  }
+}
+
+/** Loin : un arbre de parc sur deux, un peu plus gros (même masse de feuillage, moitié moins de triangles). */
+function thin(t: number[], near: boolean): number[] {
+  if (near) return t;
+  const out: number[] = [];
+  for (let k = 0; k < t.length; k += 3) if ((k / 3) % 2 === 0) out.push(t[k], t[k + 1], t[k + 2] * 1.2);
+  return out;
 }
 
 async function build(i: number, j: number, lod: 'near' | 'far'): Promise<BuiltTile> {
@@ -58,6 +102,7 @@ async function build(i: number, j: number, lod: 'near' | 'far'): Promise<BuiltTi
   let roads: GeomArrays | null = null;
   let rails: GeomArrays | null = null;
   let spawns: number[] = [];
+  let traffic: BuiltTile['traffic'] = null;
   if (near) {
     // Tabliers de ponts : altitude des extrémités de la voie complète.
     const bridgeEnds: BridgeEnds = {};
@@ -70,6 +115,7 @@ async function build(i: number, j: number, lod: 'near' | 'far'): Promise<BuiltTi
       quayed ? { water, vis, size: b.maxX - b.minX } : undefined);
     roads = built.geom;
     spawns = built.spawns;
+    traffic = { roads: built.traffic, zebras: new Float32Array(built.zebras) };
     rails = buildRails(data.trams, grid);
   }
 
@@ -86,13 +132,15 @@ async function build(i: number, j: number, lod: 'near' | 'far'): Promise<BuiltTi
     roads,
     rails,
     water: buildWater(water),
-    trees: buildTrees(data.trees, grid),
-    props: near ? buildProps(data.roads, data.buildings, grid, collider) : new Float32Array(0),
+    trees: buildTrees(data.trees, grid, thin(plantGreen(data.green ?? [], data.roads, data.buildings, data.trees,
+      waterTester(water.map((w) => w.ring)), b.minX, b.minZ, b.maxX - b.minX, data.green?.length ? canopyFrom(ortho, b.minX, b.minZ, b.maxX - b.minX) : null), near), data.roads),
+    props: near ? buildProps(data.roads, data.buildings, grid, collider, b) : new Float32Array(0),
     collider: collider ? collider.toArrays() : null,
     ortho,
     waterMask: mask,
     map,
     spawns: new Float32Array(spawns),
+    traffic,
   };
 }
 
@@ -107,6 +155,10 @@ function transferables(t: BuiltTile): Transferable[] {
   if (t.ortho) out.push(t.ortho);
   if (t.waterMask) out.push(t.waterMask.buffer as ArrayBuffer);
   out.push(t.trees.buffer, t.props.buffer, t.spawns.buffer);
+  if (t.traffic) {
+    out.push(t.traffic.zebras.buffer);
+    for (const r of t.traffic.roads) out.push(r.pts.buffer, r.ys.buffer);
+  }
   return out;
 }
 

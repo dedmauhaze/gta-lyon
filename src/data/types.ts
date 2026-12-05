@@ -39,7 +39,13 @@ export interface TileData {
   trams: number[][];
   /** Arbres isolés [x0, z0, ...]. */
   trees: number[];
+  /** Espaces verts (anneaux extérieurs découpés à la tuile) : k = GREEN.* */
+  green?: GreenArea[];
 }
+
+/** Nature d'un espace vert OSM. */
+export const GREEN = { park: 0, wood: 1, scrub: 2, grass: 3 } as const;
+export interface GreenArea { k: number; pts: number[] }
 
 export const ROAD_CLASS = {
   motorway: 0,

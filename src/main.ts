@@ -13,6 +13,7 @@ import { nightFactor } from './render/materials.ts';
 import { PhotoMesh } from './photomesh/photomesh.ts';
 import { createBlobShadow } from './game/blobShadow.ts';
 import { loadTextures } from './render/textures.ts';
+import { Traffic } from './traffic/traffic.ts';
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 
@@ -86,6 +87,12 @@ async function main() {
   if (photoOn) {
     photo.init().then((ok) => { if (!ok) { setPhoto(false); toast('Ville photoréaliste indisponible : rendu procédural'); } });
   }
+  // Population : voitures PNJ et piétons (désactivable avec ?traffic=0 ou la touche N).
+  const traffic = new Traffic(world, RAPIER);
+  traffic.enabled = params.get('traffic') !== '0';
+  traffic.quality = r.quality;
+  r.scene.add(traffic.group);
+  void traffic.load();
   const audio = new EngineAudio();
   const minimap = new Minimap($<HTMLCanvasElement>('minimap'));
   tiles.onTileChange = () => minimap.sync([...tiles.tiles.values()]);
@@ -124,6 +131,7 @@ async function main() {
     loading.classList.add('done');
     hud.hidden = false;
     car.setFrozen(false);
+    traffic.populate();
     audio.start();
     canvas.focus();
     missions.resume();
@@ -197,6 +205,7 @@ async function main() {
       const q = qualities[(qualities.indexOf(r.quality) + 1) % qualities.length];
       r.setQuality(q);
       photo.quality = q;
+      traffic.quality = q;
       try { localStorage.setItem('quality', q); } catch { /* stockage indisponible */ }
       toast(`Qualité ${qualityLabel[q]}`);
     }
@@ -209,6 +218,7 @@ async function main() {
         toast(photoOn ? 'Ville photoréaliste' : 'Ville procédurale');
       }
     }
+    if (input.hit('KeyN')) { traffic.enabled = !traffic.enabled; toast(traffic.enabled ? 'Circulation et piétons' : 'Ville vide'); }
     if (input.hit('KeyM')) { audio.toggleMute(); toast(audio.muted ? 'Son coupé' : 'Son activé'); }
     if (input.hit('KeyH')) { const h = $('help'); h.hidden = !h.hidden; }
     if (input.hit('Tab') && started) bigmap.toggle();
@@ -221,6 +231,11 @@ async function main() {
     // Physique à pas fixe ; on gèle tant que le sol n'est pas chargé sous la voiture.
     const groundReady = tiles.isNearReady(pos.x, pos.z);
     if (started && groundReady && !bigmap.open) {
+      const lv = car.body.linvel();
+      const fq = new THREE.Vector3(0, 0, 1).applyQuaternion(car.quaternion);
+      traffic.update(dt, tiles.tiles.values(), { x: pos.x, z: pos.z, yaw: Math.atan2(fq.x, fq.z), v: Math.hypot(lv.x, lv.z), vx: lv.x, vz: lv.z }, r.camera);
+    }
+    if (started && groundReady && !bigmap.open) {
       acc += dt;
       let steps = 0;
       while (acc >= FIXED_DT && steps < 4) {
@@ -231,6 +246,7 @@ async function main() {
         steps++;
       }
       if (steps === 4) acc = 0;
+      if (steps > 0 && car.recoverIfUnderground(RAPIER)) console.info('[voiture] remontée au-dessus du sol', pos.x.toFixed(1), pos.z.toFixed(1));
       // Chute hors du monde ou voiture retournée : on replace.
       if (pos.y < -50) spawn(pos);
       flippedFor = car.isFlipped() && Math.abs(car.speed) < 2 ? flippedFor + dt : 0;
@@ -269,13 +285,13 @@ async function main() {
       const st = tiles.stats();
       infoEl.textContent = `${Math.round(fps)} i/s · ${r.backendName}\n` +
         `tuiles ${st.tiles} (+${st.pending + st.queued}) · ${(st.tris / 1e6).toFixed(2)} M tri\n` +
-        `qualité ${qualityLabel[r.quality]} · ${Math.floor(r.hour)} h` +
+        `qualité ${qualityLabel[r.quality]} · ${Math.floor(r.hour)} h · ${traffic.stats().cars} voitures, ${traffic.stats().peds} piétons` +
         (photoOn ? `\nphoto ${photo.stats().shown}/${photo.stats().loaded} · ${photo.stats().mb.toFixed(0)} Mo` : '');
     }
   });
 
   // Accès debug depuis la console.
-  (window as unknown as Record<string, unknown>).__game = { r, tiles, car, world, cam, photo, input, get started() { return started; } };
+  (window as unknown as Record<string, unknown>).__game = { r, tiles, car, traffic, world, cam, photo, input, get started() { return started; } };
 }
 
 main().catch((err) => {

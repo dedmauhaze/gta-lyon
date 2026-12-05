@@ -2,7 +2,7 @@ import { ShapeUtils, Vector2 } from 'three';
 import { signedArea } from '../data/clip.ts';
 import { hash01 } from '../data/process.ts';
 import { sampleHeight, type HeightGrid } from '../data/terrain.ts';
-import { isDrivable, ROAD_CLASS, type BuildingData, type RoadData, type TileData } from '../data/types.ts';
+import { GREEN, isDrivable, ROAD_CLASS, type BuildingData, type GreenArea, type RoadData, type TileData } from '../data/types.ts';
 import type { GeomArrays } from './buildTypes.ts';
 
 /** Accumulateur de géométrie non indexée par faces (normales plates) ou indexée. */
@@ -447,9 +447,9 @@ export function buildBuildings(list: BuildingData[], g: HeightGrid, collider: Co
     // Toiture : brisis « à la lyonnaise » (mansarde) ou croupe, sinon toit plat.
     const pitched = b.s === 1 || (b.s === 0 && b.h > 9);
     let inner: number[] | null = null;
-    let rise = 0;
+    let rise = 0, insetD = 0;
     if (pitched) {
-      for (const d of [2.6, 1.8, 1.2]) { inner = insetRing(ring, d); if (inner) { rise = b.s === 1 ? d * 0.9 : d * 1.1; break; } }
+      for (const d of [2.6, 1.8, 1.2]) { inner = insetRing(ring, d); if (inner) { rise = b.s === 1 ? d * 0.9 : d * 1.1; insetD = d; break; } }
     }
     const roofColor = b.s === 1 || (b.s === 0 && b.r > 0.55) ? ROOF_TILE : b.s === 0 ? ROOF_SLATE : ROOF_FLAT;
     const rc = roofColor.map((v) => v * (0.9 + b.r * 0.2));
@@ -465,11 +465,101 @@ export function buildBuildings(list: BuildingData[], g: HeightGrid, collider: Co
         ], rc, slopeInfo);
       }
       triangulateRoof(geo, inner, top + rise, rc, [b.r, 1, b.s, gavg]);
+      if (collider) addRoofDetails(geo, ring, inner, top, rise, insetD, b, wallColor, rc, gavg);
     } else {
       triangulateRoof(geo, ring, top, rc, [b.r, 1, b.s, gavg]);
+      // Toit-terrasse (LOD proche) : souches de cheminée en rive, édicule technique (ascenseur, VMC) au centre.
+      const ins = collider && b.h > 5 ? insetRing(ring, 1.2) : null;
+      if (ins) {
+        addRoofDetails(geo, ring, ins, top, 0, 1.2, b, wallColor, rc, gavg);
+        let cx = 0, cz = 0;
+        for (let k = 0; k < n; k++) { cx += ring[k * 2] / n; cz += ring[k * 2 + 1] / n; }
+        if ((b.s === 2 || b.s === 3 || b.h > 20) && pointInPolygon(cx, cz, ins) && insetRing(ring, 4)) {
+          const a0 = Math.atan2(ring[3] - ring[1], ring[2] - ring[0]);
+          addStack(geo, cx, cz, a0, 1.3 + b.r, 1.0, top, top + 2.4, wallColor.map((v) => v * 0.95), [b.r, F_ORN, b.s, gavg]);
+        }
+      }
     }
   }
   return geo.toArrays();
+}
+
+/** Face orientée vers le haut (normale y ≥ 0). */
+function upFace(geo: Geom, pts: number[][], color: number[], info: number[]) {
+  const [a, b, c] = pts;
+  const ny = (b[2] - a[2]) * (c[0] - a[0]) - (b[0] - a[0]) * (c[2] - a[2]);
+  addFace(geo, ny >= 0 ? pts : [...pts].reverse(), color, info);
+}
+
+/** Pavé vertical (souche de cheminée) : 4 faces + dessus. */
+function addStack(geo: Geom, x: number, z: number, ang: number, w: number, d: number, y0: number, y1: number, color: number[], info: number[]) {
+  const c = Math.cos(ang), s = Math.sin(ang);
+  const P = [[-w, -d], [w, -d], [w, d], [-w, d]].map(([u, v]) => [x + u * c - v * s, z + u * s + v * c]);
+  for (let k = 0; k < 4; k++) {
+    const p = P[k], q = P[(k + 1) % 4];
+    const mx = (p[0] + q[0]) / 2 - x, mz = (p[1] + q[1]) / 2 - z;
+    faceToward(geo, [[p[0], y0, p[1]], [q[0], y0, q[1]], [q[0], y1, q[1]], [p[0], y1, p[1]]], mx, mz, color, info);
+  }
+  upFace(geo, P.map((p) => [p[0], y1, p[1]]), color.map((v) => v * 0.55), info);
+}
+
+/**
+ * Détails de toiture (LOD proche) : lucarnes sur les brisis des immeubles anciens (une par travée), souches de
+ * cheminée en maçonnerie aux angles du terrasson. Purement décoratif (pas de collision).
+ */
+function addRoofDetails(geo: Geom, ring: number[], inner: number[], top: number, rise: number, d: number,
+  b: BuildingData, wallColor: number[], roofColor: number[], gavg: number) {
+  const n = ring.length / 2;
+  const orn = [b.r, F_ORN, b.s, gavg];
+  const frame = wallColor.map((v) => Math.min(1, v * 1.1 + 0.05));
+  const glass = [0.07, 0.08, 0.09];
+  const slope = rise / d;
+  if (b.s === 0 && slope > 0.6) {
+    for (let k = 0; k < n; k++) {
+      const q = (k + 1) % n;
+      const x0 = ring[k * 2], z0 = ring[k * 2 + 1], x1 = ring[q * 2], z1 = ring[q * 2 + 1];
+      const len = Math.hypot(x1 - x0, z1 - z0);
+      if (len < 6) continue;
+      const tx = (x1 - x0) / len, tz = (z1 - z0) / len;
+      let nx = tz, nz = -tx; // vers l'intérieur
+      if (!pointInPolygon((x0 + x1) / 2 + nx * 0.5, (z0 + z1) / 2 + nz * 0.5, ring)) { nx = -nx; nz = -nz; }
+      const bay = 3.3, count = Math.floor((len - 2) / bay);
+      const o0 = 0.55, h = 1.5, hw = 0.55;
+      const y0 = top + o0 * slope, y1 = y0 + h;
+      const o1 = Math.min(d - 0.2, (y1 - top) / slope);
+      if (o1 <= o0 + 0.2) continue;
+      for (let j = 0; j < count; j++) {
+        if (fract32(b.r, 7.1 + j * 1.3 + k) < 0.12) continue; // quelques travées sans lucarne
+        const t = (len - count * bay) / 2 + (j + 0.5) * bay;
+        const cx = x0 + tx * t, cz = z0 + tz * t;
+        const F = (u: number, o: number, y: number) => [cx + tx * u + nx * o, y, cz + tz * u + nz * o];
+        // Façade de la lucarne, vitrage, joues, petit toit à deux pans.
+        faceToward(geo, [F(-hw, o0, y0), F(hw, o0, y0), F(hw, o0, y1), F(-hw, o0, y1)], -nx, -nz, frame, orn);
+        faceToward(geo, [F(-hw + 0.17, o0 - 0.02, y0 + 0.2), F(hw - 0.17, o0 - 0.02, y0 + 0.2), F(hw - 0.17, o0 - 0.02, y1 - 0.2), F(-hw + 0.17, o0 - 0.02, y1 - 0.2)], -nx, -nz, glass, orn);
+        for (const sgn of [-1, 1]) {
+          faceToward(geo, [F(sgn * hw, o0, y0), F(sgn * hw, o1, y1), F(sgn * hw, o0, y1)], sgn * tx, sgn * tz, frame, orn);
+          upFace(geo, [F(0, o0 - 0.12, y1 + 0.42), F(0, o1, y1 + 0.42), F(sgn * (hw + 0.1), o1, y1 - 0.05), F(sgn * (hw + 0.1), o0 - 0.12, y1 - 0.05)], roofColor, [b.r, 2, b.s, gavg]);
+        }
+        faceToward(geo, [F(-hw - 0.1, o0 - 0.12, y1 - 0.05), F(hw + 0.1, o0 - 0.12, y1 - 0.05), F(0, o0 - 0.12, y1 + 0.42)], -nx, -nz, frame, orn);
+      }
+    }
+  }
+  // Souches de cheminée : aux sommets du terrasson (une sur deux), brique ou enduit.
+  const m = inner.length / 2;
+  const brick = [0.55, 0.32, 0.24].map((v) => v * (0.85 + b.r * 0.3));
+  const stackCol = fract32(b.r, 3.7) < 0.5 ? brick : wallColor.map((v) => v * 0.92);
+  let placed = 0;
+  for (let k = 0; k < m && placed < 4; k++) {
+    if (fract32(b.r, 11.3 + k * 2.1) < 0.45) continue;
+    const ix = inner[k * 2], iz = inner[k * 2 + 1];
+    const q = (k + 1) % m;
+    const ang = Math.atan2(inner[q * 2 + 1] - iz, inner[q * 2] - ix);
+    const yb = top + rise - 0.3, yt = top + rise + 1.1 + fract32(b.r, 5.3 + k) * 0.8;
+    addStack(geo, ix + Math.cos(ang) * 0.7, iz + Math.sin(ang) * 0.7, ang, 0.55, 0.32, yb, yt, stackCol, orn);
+    // Mitrons (conduits en terre cuite) sur la souche.
+    for (const u of [-0.25, 0.25]) addStack(geo, ix + Math.cos(ang) * (0.7 + u), iz + Math.sin(ang) * (0.7 + u), ang, 0.09, 0.09, yt, yt + 0.3, [0.62, 0.36, 0.26], orn);
+    placed++;
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -486,6 +576,9 @@ function densify(pts: number[], maxLen: number): number[] {
   }
   return out;
 }
+
+/** Voie du réseau de circulation : axe densifié, altitude de chaussée par sommet. */
+export interface TrafficRoad { pts: Float32Array; ys: Float32Array; w: number; c: number; o: number; b: number }
 
 export interface BridgeEnds { [roadIndex: number]: [number, number] }
 
@@ -561,9 +654,11 @@ export function buildRoads(
   roads: RoadData[], g: HeightGrid, bridgeEnds: BridgeEnds, collider: ColliderAcc | null,
   inWater: (x: number, z: number) => boolean = () => false,
   quays?: { water: WaterBody[]; vis: HeightGrid; size: number },
-): { geom: GeomArrays | null; spawns: number[] } {
+): { geom: GeomArrays | null; spawns: number[]; traffic: TrafficRoad[]; zebras: number[] } {
   const geo = new Geom();
   const spawns: number[] = [];
+  const traffic: TrafficRoad[] = [];
+  const zebraOut: number[] = [];
   const white = [1, 1, 1];
 
   // Extrémités de ponts : les rues qui s'y raccordent rejoignent progressivement la hauteur du tablier
@@ -614,6 +709,13 @@ export function buildRoads(
     };
     const ground = (x: number, z: number) => deckY(x, z) ?? terrainAt(x, z);
     const classLift = (8 - road.c) * 0.004;
+    // Réseau de circulation (voitures et piétons) : axe tous les 10 m au plus, altitude de la chaussée.
+    if (road.c <= ROAD_CLASS.pedestrian) {
+      const tp = densify(road.pts, 10);
+      const ys = new Float32Array(tp.length / 2);
+      for (let k = 0; k < ys.length; k++) ys[k] = ground(tp[k * 2], tp[k * 2 + 1]) + ASPHALT_Y + classLift;
+      traffic.push({ pts: new Float32Array(tp), ys, w: road.w, c: road.c, o: road.o ? 1 : 0, b: road.b ? 1 : 0 });
+    }
 
     // Profil en long (hors ponts) : un sommet qui tombe dans le polygone du fleuve (bord de quai, culée)
     // reprend la hauteur interpolée entre ses voisins à sec — sinon la chaussée plonge sous l'eau et laisse
@@ -851,6 +953,8 @@ export function buildRoads(
             return [ex, edgeY(P.k, ex, ez) + lift, ez];
           };
           const aL = corner(A, 1), aR = corner(A, -1), bL = corner(B, 1), bR = corner(B, -1);
+          const C = at(sc), tl = Math.hypot(C.nx, C.nz) || 1;
+          zebraOut.push(C.x, C.z, C.nz / tl, -C.nx / tl, road.w / 2);
           const i0 = geo.vert(aL[0], aL[1], aL[2], 0, 1, 0, 0, 0, white, zinfo);
           const i1 = geo.vert(bL[0], bL[1], bL[2], 0, 1, 0, 0, 3, white, zinfo);
           const i2 = geo.vert(bR[0], bR[1], bR[2], 0, 1, 0, 1, 3, white, zinfo);
@@ -870,7 +974,7 @@ export function buildRoads(
     }
   });
   if (quays) buildQuays(geo, roads, quays.water, quays.vis, quays.size, inWater, collider);
-  return { geom: geo.toArrays(), spawns };
+  return { geom: geo.toArrays(), spawns, traffic, zebras: zebraOut };
 }
 
 /** Face plane orientée vers `dir` (x, z). */
@@ -958,12 +1062,105 @@ export function buildRails(trams: number[][], g: HeightGrid): GeomArrays | null 
 }
 
 /** Arbres : position au sol + échelle. */
-export function buildTrees(trees: number[], g: HeightGrid): Float32Array {
-  const out = new Float32Array((trees.length / 2) * 4);
-  for (let k = 0, o = 0; k < trees.length; k += 2, o += 4) {
+export function buildTrees(trees: number[], g: HeightGrid, extra: number[] = [], roads: RoadData[] = []): Float32Array {
+  const out = new Float32Array((trees.length / 2 + extra.length / 3) * 4);
+  // Arbres OSM mal placés (terre-plein mal cartographié, voie élargie) : jamais sur la chaussée.
+  const onRoad = carriagewayIndex(roads);
+  let o = 0;
+  for (let k = 0; k < trees.length; k += 2) {
     const x = trees[k], z = trees[k + 1];
+    if (onRoad(x, z, 0.4)) continue;
     out[o] = x; out[o + 1] = sampleHeight(g, x, z); out[o + 2] = z;
     out[o + 3] = 0.75 + hash01(Math.round(x * 7919 + z * 104729)) * 0.6;
+    o += 4;
+  }
+  for (let k = 0; k < extra.length; k += 3, o += 4) {
+    out[o] = extra[k]; out[o + 1] = sampleHeight(g, extra[k], extra[k + 1]); out[o + 2] = extra[k + 1];
+    out[o + 3] = extra[k + 2];
+  }
+  return out.slice(0, o);
+}
+
+/** Couvert arboré lu sur l'orthophoto : (x, z) → [0, 1] (1 = houppier sombre et vert). */
+export type CanopyFn = (x: number, z: number) => number;
+
+/**
+ * Peuple les espaces verts OSM (parcs, bois, fourrés) d'arbres : [x, z, échelle] × n.
+ * Avec l'orthophoto, les arbres suivent le couvert réel (houppiers sombres) ; sans elle, densité par type.
+ * Routes, bâtiments, eau et arbres déjà cartographiés sont évités.
+ */
+export function plantGreen(
+  green: GreenArea[], roads: RoadData[], buildings: BuildingData[], mapped: number[],
+  inWater: (x: number, z: number) => boolean, minX: number, minZ: number, size: number, canopy: CanopyFn | null,
+): number[] {
+  const out: number[] = [];
+  if (!green.length) return out;
+  const C = 2, N = Math.ceil(size / C);
+  const blocked = new Uint8Array(N * N);
+  const cell = (x: number, z: number) => {
+    const cx = Math.floor((x - minX) / C), cz = Math.floor((z - minZ) / C);
+    return cx < 0 || cz < 0 || cx >= N || cz >= N ? -1 : cz * N + cx;
+  };
+  const mark = (x: number, z: number, r: number) => {
+    const c0x = Math.floor((x - r - minX) / C), c1x = Math.floor((x + r - minX) / C);
+    const c0z = Math.floor((z - r - minZ) / C), c1z = Math.floor((z + r - minZ) / C);
+    for (let cz = Math.max(0, c0z); cz <= Math.min(N - 1, c1z); cz++)
+      for (let cx = Math.max(0, c0x); cx <= Math.min(N - 1, c1x); cx++) {
+        const dx = minX + (cx + 0.5) * C - x, dz = minZ + (cz + 0.5) * C - z;
+        if (dx * dx + dz * dz <= r * r) blocked[cz * N + cx] = 1;
+      }
+  };
+  // Chaussées et chemins (marge pour les houppiers), bâtiments, arbres déjà présents.
+  for (const r of roads) {
+    const rad = r.w / 2 + (r.c >= ROAD_CLASS.pedestrian ? 1 : 2.5);
+    for (let k = 0; k + 3 < r.pts.length; k += 2) {
+      const ax = r.pts[k], az = r.pts[k + 1], dx = r.pts[k + 2] - ax, dz = r.pts[k + 3] - az;
+      const steps = Math.max(1, Math.ceil(Math.hypot(dx, dz) / C));
+      for (let s = 0; s <= steps; s++) mark(ax + (dx * s) / steps, az + (dz * s) / steps, rad);
+    }
+  }
+  for (const bd of buildings) {
+    const p = bd.pts;
+    let x0 = Infinity, z0 = Infinity, x1 = -Infinity, z1 = -Infinity;
+    for (let k = 0; k < p.length; k += 2) { x0 = Math.min(x0, p[k]); x1 = Math.max(x1, p[k]); z0 = Math.min(z0, p[k + 1]); z1 = Math.max(z1, p[k + 1]); }
+    for (let z = z0 - 2; z <= z1 + 2; z += C) for (let x = x0 - 2; x <= x1 + 2; x += C) {
+      const c = cell(x, z);
+      if (c >= 0 && !blocked[c] && (pointInPolygon(x, z, p) || pointInPolygon(x + 2, z, p) || pointInPolygon(x - 2, z, p) || pointInPolygon(x, z + 2, p) || pointInPolygon(x, z - 2, p))) blocked[c] = 1;
+    }
+  }
+  for (let k = 0; k < mapped.length; k += 2) mark(mapped[k], mapped[k + 1], 3.5);
+
+  // Bois d'abord (plus denses), puis parcs, fourrés et pelouses.
+  const order = [GREEN.wood, GREEN.park, GREEN.scrub, GREEN.grass];
+  const SPACING = [8, 6.5, 4.5, 8];
+  const MAX = 2500;
+  for (const kind of order) {
+    for (const a of green) {
+      if (a.k !== kind) continue;
+      const p = a.pts, sp = SPACING[kind];
+      let x0 = Infinity, z0 = Infinity, x1 = -Infinity, z1 = -Infinity;
+      for (let k = 0; k < p.length; k += 2) { x0 = Math.min(x0, p[k]); x1 = Math.max(x1, p[k]); z0 = Math.min(z0, p[k + 1]); z1 = Math.max(z1, p[k + 1]); }
+      // Grille alignée sur le monde : continuité d'une tuile à l'autre.
+      for (let gz = Math.floor(z0 / sp); gz * sp <= z1; gz++) for (let gx = Math.floor(x0 / sp); gx * sp <= x1; gx++) {
+        if (out.length >= MAX * 3) return out;
+        const h = gx * 73856093 ^ gz * 19349663;
+        const x = (gx + 0.15 + hash01(h) * 0.7) * sp, z = (gz + 0.15 + hash01(h + 1) * 0.7) * sp;
+        const c = cell(x, z);
+        if (c < 0 || blocked[c] || !pointInPolygon(x, z, p) || inWater(x, z)) continue;
+        const r = hash01(h + 2);
+        let keep: boolean;
+        if (canopy) {
+          const v = canopy(x, z);
+          keep = v > (kind === GREEN.wood ? 0.2 : 0.3) && r < 0.6 + v * 0.5;
+        } else {
+          keep = r < [0.35, 0.85, 0.7, 0][kind];
+        }
+        if (!keep) continue;
+        const scale = kind === GREEN.scrub ? 0.45 + hash01(h + 3) * 0.3 : 0.9 + hash01(h + 3) * 0.6;
+        out.push(Math.round(x * 10) / 10, Math.round(z * 10) / 10, Math.round(scale * 100) / 100);
+        mark(x, z, kind === GREEN.scrub ? 2 : 3.5);
+      }
+    }
   }
   return out;
 }
@@ -1016,12 +1213,50 @@ function buildingIndex(list: BuildingData[], cell = 16) {
   };
 }
 
+/** Test « point sur une chaussée carrossable » (axe à moins de demi-largeur + marge), grille de 10 m. */
+function carriagewayIndex(roads: RoadData[], cell = 10) {
+  const segs: number[] = [];
+  const map = new Map<string, number[]>();
+  roads.forEach((r, ri) => {
+    if (r.c > ROAD_CLASS.service) return;
+    for (let k = 2; k < r.pts.length; k += 2) {
+      const ax = r.pts[k - 2], az = r.pts[k - 1], bx = r.pts[k], bz = r.pts[k + 1], hw = r.w / 2;
+      const id = segs.length;
+      segs.push(ax, az, bx, bz, hw, ri);
+      for (let cx = Math.floor((Math.min(ax, bx) - hw) / cell); cx <= Math.floor((Math.max(ax, bx) + hw) / cell); cx++)
+        for (let cz = Math.floor((Math.min(az, bz) - hw) / cell); cz <= Math.floor((Math.max(az, bz) + hw) / cell); cz++) {
+          const key = cx + ',' + cz;
+          (map.get(key) ?? map.set(key, []).get(key)!).push(id);
+        }
+    }
+  });
+  /** Sur une chaussée (hors voie `skip`, pour les voitures garées le long de leur propre rue) ? */
+  return (x: number, z: number, margin: number, skip = -1) => {
+    for (const id of map.get(Math.floor(x / cell) + ',' + Math.floor(z / cell)) ?? []) {
+      if (segs[id + 5] === skip) continue;
+      const ax = segs[id], az = segs[id + 1], dx = segs[id + 2] - ax, dz = segs[id + 3] - az;
+      const t = Math.max(0, Math.min(1, ((x - ax) * dx + (z - az) * dz) / (dx * dx + dz * dz || 1)));
+      if (Math.hypot(ax + dx * t - x, az + dz * t - z) < segs[id + 4] + margin) return true;
+    }
+    return false;
+  };
+}
+
 /** Instances [x, y, z, cap, type] × n. */
-export function buildProps(roads: RoadData[], buildings: BuildingData[], g: HeightGrid, collider: ColliderAcc | null = null): Float32Array {
+export function buildProps(roads: RoadData[], buildings: BuildingData[], g: HeightGrid, collider: ColliderAcc | null = null,
+  bounds?: { minX: number; maxX: number; minZ: number; maxZ: number }): Float32Array {
   const out: number[] = [];
   const inBuilding = buildingIndex(buildings);
+  const onRoad = carriagewayIndex(roads);
+  let own = -1; // voie en cours (voitures garées : seule chaussée autorisée)
   const put = (x: number, z: number, yaw: number, type: number) => {
     if (inBuilding(x, z)) return;
+    // Près du bord de la tuile : les voies voisines (découpées dans l'autre tuile) sont inconnues ici.
+    const E = 4;
+    if (bounds && (x < bounds.minX + E || x >= bounds.maxX - E || z < bounds.minZ + E || z >= bounds.maxZ - E)) return;
+    // Mobilier : jamais sur une chaussée (carrefours, voie voisine qui croise le trottoir…) ;
+    // voitures garées : jamais sur une autre voie que la leur.
+    if (type === PROP.car ? onRoad(x, z, 1.0, own) : onRoad(x, z, 0.1)) return;
     out.push(x, sampleHeight(g, x, z), z, yaw, type);
   };
   // Carrefours : sommets partagés par au moins deux voies principales (jusqu'aux rues tertiaires).
@@ -1056,6 +1291,7 @@ export function buildProps(roads: RoadData[], buildings: BuildingData[], g: Heig
   };
   roads.forEach((r, ri) => {
     if (r.b || r.c < ROAD_CLASS.primary || r.c > ROAD_CLASS.residential) return;
+    own = ri;
     const p = r.pts;
     const off = r.w / 2 + 0.55; // en bord de trottoir, côté chaussée
     const lampStep = r.c <= ROAD_CLASS.secondary ? 24 : 30;

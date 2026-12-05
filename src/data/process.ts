@@ -1,6 +1,6 @@
 import { lonLatToLocal, type TileBounds } from '../geo.ts';
 import { centroid, clipPolygon, clipPolyline, signedArea } from './clip.ts';
-import { ROAD_CLASS, type BuildingData, type RoadData, type TileData } from './types.ts';
+import { GREEN, ROAD_CLASS, type BuildingData, type GreenArea, type RoadData, type TileData } from './types.ts';
 
 /** Éléments Overpass (`out geom`). */
 interface OsmNode { type: 'node'; id: number; lat: number; lon: number; tags?: Record<string, string> }
@@ -37,6 +37,12 @@ relation["natural"="water"](${bb});
 relation["waterway"="riverbank"](${bb});
 way["railway"="tram"](${bb});
 node["natural"="tree"](${bb});
+way["leisure"~"^(park|garden)$"](${bb});
+way["landuse"~"^(forest|grass|meadow|village_green|recreation_ground)$"](${bb});
+way["natural"~"^(wood|scrub|tree_row)$"](${bb});
+relation["leisure"="park"](${bb});
+relation["natural"="wood"](${bb});
+relation["landuse"="forest"](${bb});
 );out geom qt;`;
 }
 
@@ -51,6 +57,14 @@ const num = (v: string | undefined): number | undefined => {
   const f = parseFloat(v.replace(',', '.'));
   return Number.isFinite(f) ? f : undefined;
 };
+
+function greenKind(t: Record<string, string>): number | undefined {
+  if (t.natural === 'wood' || t.landuse === 'forest') return GREEN.wood;
+  if (t.natural === 'scrub') return GREEN.scrub;
+  if (t.leisure === 'park' || t.leisure === 'garden') return GREEN.park;
+  if (t.landuse === 'grass' || t.landuse === 'meadow' || t.landuse === 'village_green' || t.landuse === 'recreation_ground') return GREEN.grass;
+  return undefined;
+}
 
 /** Hash entier stable → [0, 1). */
 export function hash01(n: number): number {
@@ -138,6 +152,11 @@ export function processOsm(json: OverpassJson, i: number, j: number, b: TileBoun
   const water: number[][] = [];
   const trams: number[][] = [];
   const trees: number[] = [];
+  const green: GreenArea[] = [];
+  const addGreen = (k: number, ring: number[]) => {
+    const clipped = clipPolygon(ring, b);
+    if (clipped.length >= 6) green.push({ k, pts: round(clipped) });
+  };
   const inside = (x: number, z: number) => x >= b.minX && x < b.maxX && z >= b.minZ && z < b.maxZ;
   const seenBuildings = new Set<number>();
 
@@ -181,7 +200,27 @@ export function processOsm(json: OverpassJson, i: number, j: number, b: TileBoun
       } else if (tags.natural === 'water' || tags.waterway === 'riverbank') {
         const clipped = clipPolygon(pts.slice(0, -2), b);
         if (clipped.length) water.push(round(clipped));
+      } else if (tags.natural === 'tree_row') {
+        // Alignement d'arbres : un arbre tous les ~9 m le long de la ligne.
+        for (let k = 0; k + 3 < pts.length; k += 2) {
+          const dx = pts[k + 2] - pts[k], dz = pts[k + 3] - pts[k + 1];
+          const n = Math.max(1, Math.round(Math.hypot(dx, dz) / 9));
+          for (let s = 0; s < n; s++) {
+            const x = pts[k] + (dx * s) / n, z = pts[k + 1] + (dz * s) / n;
+            if (inside(x, z)) trees.push(Math.round(x * 10) / 10, Math.round(z * 10) / 10);
+          }
+        }
+      } else {
+        const k = greenKind(tags);
+        if (k !== undefined && pts.length >= 8) addGreen(k, pts.slice(0, -2));
       }
+      continue;
+    }
+    if (el.type === 'relation' && greenKind(tags) !== undefined) {
+      const outers = (el.members ?? [])
+        .filter((m) => m.type === 'way' && m.role !== 'inner' && m.geometry && m.geometry.length > 1)
+        .map((m) => toLocal(m.geometry!));
+      for (const ring of stitchRings(outers)) addGreen(greenKind(tags)!, ring);
       continue;
     }
     if (el.type === 'relation' && (tags.natural === 'water' || tags.waterway === 'riverbank')) {
@@ -194,5 +233,5 @@ export function processOsm(json: OverpassJson, i: number, j: number, b: TileBoun
       }
     }
   }
-  return { v: 1, i, j, roads, buildings, water, trams, trees };
+  return { v: 1, i, j, roads, buildings, water, trams, trees, green };
 }

@@ -330,6 +330,25 @@ export class Car {
     this.controller.updateVehicle(dt);
   }
 
+  private probe: RAPIER.Ray | null = null;
+  /**
+   * Garde-fou : une surface fixe juste au-dessus du centre de la caisse (entre +0,3 et +2,5 m) signifie que la
+   * voiture a traversé un maillage de collision (bosse, bordure, raccord de tuiles). On la remonte à la surface.
+   * Les tabliers de pont (plus de 3 m au-dessus de la chaussée) ne sont pas concernés.
+   */
+  recoverIfUnderground(R: typeof RAPIER): boolean {
+    const t = this.body.translation();
+    this.probe ??= new R.Ray({ x: 0, y: 0, z: 0 }, { x: 0, y: -1, z: 0 });
+    this.probe.origin = { x: t.x, y: t.y + 2.5, z: t.z };
+    const hit = this.world.castRay(this.probe, 2.2, true, R.QueryFilterFlags.ONLY_FIXED);
+    if (!hit) return false;
+    const y = t.y + 2.5 - hit.timeOfImpact;
+    this.body.setTranslation({ x: t.x, y: y + WHEEL_RADIUS + RIDE + 0.1, z: t.z }, true);
+    const v = this.body.linvel();
+    this.body.setLinvel({ x: v.x, y: Math.max(v.y, 0), z: v.z }, true);
+    return true;
+  }
+
   sync(night: number) {
     const t = this.body.translation(), r = this.body.rotation();
     const v = this.visual;
