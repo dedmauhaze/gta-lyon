@@ -55,7 +55,8 @@ def sheets(out, n, per=48, cols=8, w=240, h=135):
 
 def fetch(out, uids):
     token = os.environ.get('SKETCHFAB_TOKEN')
-    if not token: sys.exit('SKETCHFAB_TOKEN manquant')
+    if not token:
+        print('::warning::secret SKETCHFAB_TOKEN absent : ajoutez-le dans Settings → Secrets and variables → Actions'); return
     os.makedirs(out, exist_ok=True)
     meta = []
     for uid in uids:
