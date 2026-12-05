@@ -1,6 +1,7 @@
 import { TILE_SIZE } from '../config.ts';
 import type { BuiltTile } from '../world/buildTypes.ts';
-import { drawPin } from './bigmap.ts';
+import { drawMarker, drawPin } from './bigmap.ts';
+import type { MapMarker } from '../missions/missions.ts';
 
 const PX_PER_M = 0.6;
 
@@ -12,6 +13,7 @@ export class Minimap {
   /** Itinéraire GPS [x0, z0, ...] et destination, en coordonnées monde. */
   route: number[] | null = null;
   waypoint: { x: number; z: number } | null = null;
+  markers: MapMarker[] = [];
 
   constructor(canvas: HTMLCanvasElement, private viewRadius = 260) {
     this.ctx = canvas.getContext('2d')!;
@@ -88,6 +90,15 @@ export class Minimap {
       g.stroke();
     }
     g.restore();
+    // Repères de missions visibles dans le cercle.
+    const rot = Math.PI + heading, k = PX_PER_M * scale;
+    for (const m of this.markers) {
+      const dx = (m.x - x) * k, dz = (m.z - z) * k;
+      const px = dx * Math.cos(rot) - dz * Math.sin(rot), py = dx * Math.sin(rot) + dz * Math.cos(rot);
+      const d = Math.hypot(px, py), lim = half - 14;
+      if (d > lim) continue;
+      drawMarker(g, m, half + px, half + py, m.kind === 'secret' ? 6 : 7);
+    }
     // Destination : sur la minicarte, ou épinglée au bord si elle est hors champ.
     if (this.waypoint) {
       const ang = Math.PI + heading;

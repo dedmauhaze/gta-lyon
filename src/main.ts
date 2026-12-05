@@ -8,6 +8,7 @@ import { ChaseCamera } from './game/camera.ts';
 import { EngineAudio } from './game/engineAudio.ts';
 import { Minimap } from './ui/minimap.ts';
 import { BigMap } from './ui/bigmap.ts';
+import { Missions } from './missions/missions.ts';
 import { nightFactor } from './render/materials.ts';
 import { PhotoMesh } from './photomesh/photomesh.ts';
 import { createBlobShadow } from './game/blobShadow.ts';
@@ -90,6 +91,15 @@ async function main() {
   tiles.onTileChange = () => minimap.sync([...tiles.tiles.values()]);
   const bigmap = new BigMap(document.body);
   $('minimap').addEventListener('click', () => { if (started) bigmap.toggle(true); });
+  // Missions : chapitres d'histoire de Lyon et lieux secrets (journal : touche J).
+  const missions = new Missions($('hud'), {
+    ground: (x, z) => {
+      const hit = world.castRay(new RAPIER.Ray({ x, y: 600, z }, { x: 0, y: -1, z: 0 }), 1200, true, undefined, undefined, undefined, car.body);
+      return hit ? 600 - hit.timeOfImpact : null;
+    },
+    setWaypoint: (p) => { bigmap.setWaypoint(p); if (p) void bigmap.load(); },
+  });
+  r.scene.add(missions.group);
 
   // ----- Chargement initial -------------------------------------------------
   let spawned = false;
@@ -116,6 +126,7 @@ async function main() {
     car.setFrozen(false);
     audio.start();
     canvas.focus();
+    missions.resume();
   });
 
   // ----- Interface ---------------------------------------------------------
@@ -201,7 +212,10 @@ async function main() {
     if (input.hit('KeyM')) { audio.toggleMute(); toast(audio.muted ? 'Son coupé' : 'Son activé'); }
     if (input.hit('KeyH')) { const h = $('help'); h.hidden = !h.hidden; }
     if (input.hit('Tab') && started) bigmap.toggle();
+    if (missions.journalOpen && !bigmap.open && input.hit('Escape')) missions.toggleJournal(false);
     if (input.hit('Escape') && bigmap.open) bigmap.toggle(false);
+    if (input.hit('KeyJ') && started) missions.toggleJournal();
+    if (missions.cardOpen && (input.hit('Enter') || input.hit('NumpadEnter'))) missions.closeCard();
     input.endFrame();
 
     // Physique à pas fixe ; on gèle tant que le sol n'est pas chargé sous la voiture.
@@ -246,9 +260,11 @@ async function main() {
       const fwd = new THREE.Vector3(0, 0, 1).applyQuaternion(q);
       minimap.draw(p.x, p.z, Math.atan2(fwd.x, fwd.z));
       bigmap.setPlayer(p.x, p.z, Math.atan2(fwd.x, fwd.z));
-      if (bigmap.updateRoute(dt)) toast('Destination atteinte');
+      missions.update(dt, p.x, p.z, car.speed);
+      if (bigmap.updateRoute(dt) && !missions.active) toast('Destination atteinte');
       minimap.route = bigmap.route;
       minimap.waypoint = bigmap.waypoint;
+      minimap.markers = bigmap.markers = missions.markers();
       bigmap.draw();
       const st = tiles.stats();
       infoEl.textContent = `${Math.round(fps)} i/s · ${r.backendName}\n` +
