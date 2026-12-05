@@ -20,8 +20,12 @@ export interface NpcCar {
   /** Tempérament : facteur sur la vitesse souhaitée. */
   temper: number;
   color: number;
-  /** Silhouette (voir VARIANTS). */
+  /** Modèle 3D (0 : voiture de base déclinée en silhouettes, voir VARIANTS ; sinon modèle Sketchfab). */
+  model: number;
+  /** Silhouette du modèle de base (voir VARIANTS). */
   variant: number;
+  /** Demi-longueur (m). */
+  half: number;
   wait: number;
   spin: number;
   body: RAPIER.RigidBody;
@@ -53,12 +57,19 @@ const VARIANTS = [
 ];
 const pickVariant = () => { let r = Math.random(), i = 0; while (i < VARIANTS.length - 1 && (r -= VARIANTS[i].p) > 0) i++; return i; };
 
-/** Rendu instancié : modèle détaillé (proche) et voiture simplifiée (loin). */
+interface Part { mesh: THREE.InstancedMesh; local: THREE.Matrix4; wheel: boolean; paint: boolean; pivot: THREE.Vector3; n: number }
+/** Modèle détaillé : pièces instanciées, dimensions (m), rayon de roue, poids de tirage. */
+interface CarModel { parts: Part[]; half: number; halfW: number; height: number; wheelR: number; weight: number }
+
+/** Manifeste des modèles Sketchfab (public/models/traffic/models.json, écrit par scripts/sketchfab.py). */
+interface ModelInfo { file: string; name: string; author: string; url: string; license: string; length: number; weight?: number }
+
+/** Rendu instancié : modèles détaillés (proches) et voiture simplifiée (loin). */
 class CarRenderer {
   readonly group = new THREE.Group();
-  private parts: { mesh: THREE.InstancedMesh; local: THREE.Matrix4; wheel: boolean; paint: boolean; pivot: THREE.Vector3 }[] = [];
+  /** 0 : voiture de base (silhouettes VARIANTS) ; suivants : modèles du manifeste. */
+  readonly models: CarModel[] = [{ parts: [], half: CAR_HALF_LEN, halfW: 0.9, height: 1.3, wheelR: 0.37, weight: 1 }];
   private far: THREE.InstancedMesh;
-  private ready = false;
   private tmp = new THREE.Matrix4();
   private tmp2 = new THREE.Matrix4();
   private spinM = new THREE.Matrix4();
@@ -80,66 +91,111 @@ class CarRenderer {
     this.group.add(this.far);
   }
 
-  async load(url: string) {
+  /** Pièces instanciées d'un glTF ; les roues sont les nœuds « Wheel… » (pivot = origine du nœud). */
+  private async parts(url: string, scale: number, paintRe: RegExp) {
     const gltf = await new GLTFLoader().loadAsync(url);
     const model = gltf.scene;
     model.updateMatrixWorld(true);
-    const scale = new THREE.Matrix4().makeScale(MODEL_SCALE, MODEL_SCALE, MODEL_SCALE);
+    const S = new THREE.Matrix4().makeScale(scale, scale, scale);
+    const parts: Part[] = [];
     model.traverse((o) => {
       const m = o as THREE.Mesh;
       if (!m.isMesh) return;
       let wheelNode: THREE.Object3D | null = m;
       while (wheelNode && !/^Wheel/.test(wheelNode.name)) wheelNode = wheelNode.parent;
       const mat = (m.material as THREE.MeshStandardMaterial).clone();
-      const paint = /^Paint 1/.test(mat.name);
+      // Carrosserie teintée par instance seulement si sa couleur ne vient pas d'une texture.
+      const paint = paintRe.test(mat.name) && !mat.map;
       if (paint) mat.color.setRGB(1, 1, 1);
       const inst = new THREE.InstancedMesh(m.geometry, mat, this.max);
       inst.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
       inst.frustumCulled = false;
-      inst.castShadow = !/Interior|Glass/.test(mat.name);
+      inst.castShadow = !/Interior|Glass|glass|window/i.test(mat.name);
       inst.receiveShadow = true;
       inst.count = 0;
       if (paint) inst.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(this.max * 3).fill(1), 3);
       this.group.add(inst);
-      const local = scale.clone().multiply(m.matrixWorld);
-      this.parts.push({ mesh: inst, local, wheel: !!wheelNode, paint, pivot: new THREE.Vector3().setFromMatrixPosition(local) });
+      const world = S.clone().multiply(m.matrixWorld);
+      const pivot = new THREE.Vector3();
+      let local = world;
+      if (wheelNode) {
+        pivot.setFromMatrixPosition(S.clone().multiply(wheelNode.matrixWorld));
+        // Roue : géométrie exprimée autour de son pivot, à l'échelle du modèle.
+        local = new THREE.Matrix4().makeScale(scale, scale, scale).multiply(new THREE.Matrix4().copy(wheelNode.matrixWorld).invert().multiply(m.matrixWorld));
+      }
+      parts.push({ mesh: inst, local, wheel: !!wheelNode, paint, pivot, n: 0 });
     });
-    this.ready = true;
+    const box = new THREE.Box3().setFromObject(model).applyMatrix4(S);
+    const wheels = parts.filter((p) => p.wheel);
+    const wheelR = wheels.length ? wheels.reduce((a, p) => a + p.pivot.y, 0) / wheels.length : 0.37;
+    return { parts, box, wheelR };
+  }
+
+  async load(url: string) {
+    const base = await this.parts(url, MODEL_SCALE, /^Paint 1/);
+    // Voiture de base : roues dans le repère du nœud (comportement d'origine, mises à l'échelle des silhouettes).
+    for (const p of base.parts) if (p.wheel) p.local = new THREE.Matrix4().makeScale(MODEL_SCALE, MODEL_SCALE, MODEL_SCALE);
+    this.models[0].parts = base.parts;
+    let list: ModelInfo[] = [];
+    try {
+      const r = await fetch('/models/traffic/models.json');
+      if (r.ok) list = await r.json();
+    } catch { /* pas de modèles supplémentaires */ }
+    await Promise.all(list.map(async (info) => {
+      try {
+        const m = await this.parts(`/models/traffic/${info.file}`, 1, /paint|body|carpaint|kuzov/i);
+        const size = m.box.getSize(new THREE.Vector3());
+        this.models.push({ parts: m.parts, half: size.z / 2, halfW: size.x / 2, height: size.y, wheelR: m.wheelR,
+          weight: info.weight ?? (info.length > 5 ? 0.35 : 1) });
+      } catch (err) { console.warn('[circulation] modèle indisponible', info.file, err); }
+    }));
+    // Voiture de base : un quart du trafic quand d'autres modèles sont disponibles.
+    if (this.models.length > 1) this.models[0].weight = (this.models.slice(1).reduce((a, m) => a + m.weight, 0)) / 3;
+  }
+
+  pick() {
+    let r = Math.random() * this.models.reduce((a, m) => a + m.weight, 0), i = 0;
+    while (i < this.models.length - 1 && (r -= this.models[i].weight) > 0) i++;
+    return i;
   }
 
   update(cars: NpcCar[], camX: number, camZ: number) {
-    let nd = 0, nf = 0;
+    let nf = 0;
+    for (const md of this.models) for (const p of md.parts) p.n = 0;
     const m = this.tmp, q = new THREE.Quaternion(), e = new THREE.Euler(0, 0, 0, 'YXZ'), p = new THREE.Vector3(), one = new THREE.Vector3(1, 1, 1);
     for (const c of cars) {
       e.set(-c.pitch, c.yaw, 0);
       q.setFromEuler(e);
       p.set(c.x, c.y, c.z);
       m.compose(p, q, one);
-      const near = this.ready && (c.x - camX) ** 2 + (c.z - camZ) ** 2 < DETAIL_RANGE * DETAIL_RANGE;
+      const md = this.models[c.model] ?? this.models[0];
+      const near = md.parts.length > 0 && (c.x - camX) ** 2 + (c.z - camZ) ** 2 < DETAIL_RANGE * DETAIL_RANGE;
       this.col.setHex(c.color);
-      const vr = VARIANTS[c.variant];
+      const vr = c.model === 0 ? VARIANTS[c.variant] : VARIANTS[0];
       this.varM.makeScale(vr.sx, vr.sy, vr.sz);
       if (near) {
-        this.spinM.makeRotationX(c.spin / vr.ws);
-        for (const part of this.parts) {
+        this.spinM.makeRotationX((c.spin * 0.37) / (md.wheelR * vr.ws));
+        for (const part of md.parts) {
           if (part.wheel) {
             // Roue : posée au sol (rayon × échelle), écartement et empattement suivent la caisse.
             this.wt.set(part.pivot.x * vr.sx, part.pivot.y * vr.ws, part.pivot.z * vr.sz);
-            this.wheelM.makeScale(MODEL_SCALE * vr.ws, MODEL_SCALE * vr.ws, MODEL_SCALE * vr.ws).setPosition(this.wt);
-            this.tmp2.multiplyMatrices(m, this.wheelM).multiply(this.spinM);
+            this.wheelM.makeScale(vr.ws, vr.ws, vr.ws).setPosition(this.wt);
+            this.tmp2.multiplyMatrices(m, this.wheelM).multiply(this.spinM).multiply(part.local);
           } else this.tmp2.multiplyMatrices(m, this.varM).multiply(part.local);
-          part.mesh.setMatrixAt(nd, this.tmp2);
-          if (part.paint) part.mesh.setColorAt(nd, this.col);
+          part.mesh.setMatrixAt(part.n, this.tmp2);
+          if (part.paint) part.mesh.setColorAt(part.n, this.col);
+          part.n++;
         }
-        nd++;
       } else {
+        // Loin : silhouette simplifiée à la taille du modèle.
+        if (c.model !== 0) this.varM.makeScale(md.halfW / 0.9, md.height / 1.3, md.half / CAR_HALF_LEN);
         this.far.setMatrixAt(nf, this.tmp2.multiplyMatrices(m, this.varM));
         this.far.setColorAt(nf, this.col);
         nf++;
       }
     }
-    for (const part of this.parts) {
-      part.mesh.count = nd;
+    for (const md of this.models) for (const part of md.parts) {
+      part.mesh.count = part.n;
       part.mesh.instanceMatrix.needsUpdate = true;
       if (part.mesh.instanceColor) part.mesh.instanceColor.needsUpdate = true;
     }
@@ -175,13 +231,17 @@ export class CarTraffic {
     const x = net.xs[h.a] + h.ux * t - h.uz * L, z = net.zs[h.a] + h.uz * t + h.ux * L;
     const desc = this.R.RigidBodyDesc.kinematicPositionBased().setTranslation(x, h.ya + 0.75, z);
     const body = this.world.createRigidBody(desc);
-    const variant = pickVariant(), vr = VARIANTS[variant];
-    this.world.createCollider(this.R.ColliderDesc.cuboid(0.88 * vr.sx, 0.62 * vr.sy, 2.1 * vr.sz).setTranslation(0, 0.12 * vr.sy, 0).setFriction(0.6), body);
+    const model = this.renderer.pick(), md = this.renderer.models[model];
+    const variant = model === 0 ? pickVariant() : 0, vr = VARIANTS[variant];
+    const hx = md.halfW * 0.97 * vr.sx, hy = md.height * 0.47 * vr.sy, hz = md.half * 0.98 * vr.sz;
+    // Corps centré à 0,75 m au-dessus du sol : la boîte part du bas de caisse (≈ 0,2 m).
+    this.world.createCollider(this.R.ColliderDesc.cuboid(hx, hy, hz).setTranslation(0, 0.2 + hy - 0.75, 0).setFriction(0.6), body);
     const v = SPEED_LIMIT[h.c] * 0.6;
     const car: NpcCar = {
       id: this.nextId++,
       x, z, y: h.ya + (h.yb - h.ya) * (t / h.len), yaw: Math.atan2(h.ux, h.uz), pitch: 0, v,
-      path: [h.id], frac, temper: 0.88 + Math.random() * 0.2, color: CAR_COLORS[Math.floor(Math.random() * CAR_COLORS.length)], variant,
+      path: [h.id], frac, temper: (0.88 + Math.random() * 0.2) * (md.half > 2.6 ? 0.9 : 1), color: CAR_COLORS[Math.floor(Math.random() * CAR_COLORS.length)],
+      model, variant, half: md.half * vr.sz,
       wait: 0, spin: 0, body, zebra: null, zebraDist: Infinity, samples: [], dead: false, gone: false, ended: false,
     };
     this.plan(net, car);
@@ -330,7 +390,8 @@ export class CarTraffic {
         const dist2 = rx * rx + rz * rz;
         if (dist2 > (LOOK + 5) ** 2 || rx * fx + rz * fz < -1) return;
         // Centre, avant et arrière : une voiture en travers barre la voie même si son centre est à côté.
-        const ofx0 = Math.sin(oyaw) * 1.8, ofz0 = Math.cos(oyaw) * 1.8;
+        const oh = other ? other.half : CAR_HALF_LEN;
+        const ofx0 = Math.sin(oyaw) * oh * 0.85, ofz0 = Math.cos(oyaw) * oh * 0.85;
         let k = nearestSample(S, ox, oz, 1.9);
         for (const sgn of [1, -1]) {
           const kk = nearestSample(S, ox + ofx0 * sgn, oz + ofz0 * sgn, 1.3);
@@ -354,7 +415,7 @@ export class CarTraffic {
           const theirs = Math.hypot(S[k * 3] - ox, S[k * 3 + 1] - oz);
           if (car.wait > 7 || theirs > along + 1) return;
         }
-        const g = along - CAR_HALF_LEN * 2 - 0.4;
+        const g = along - car.half - oh - 0.4;
         if (g < gap) { gap = g; vLead = Math.max(0, ov * dot); }
       };
       for (const o of this.cars) if (o !== car && !o.dead) consider(o.x, o.z, o.yaw, o.v, false, o);
@@ -363,7 +424,7 @@ export class CarTraffic {
         if ((p.x - car.x) ** 2 + (p.z - car.z) ** 2 > LOOK * LOOK) continue;
         const k = nearestSample(S, p.x, p.z, 1.45);
         if (k < 0) continue;
-        const g = S[k * 3 + 2] - CAR_HALF_LEN - 1.6;
+        const g = S[k * 3 + 2] - car.half - 1.6;
         if (g < gap) { gap = g; vLead = 0; }
       }
       car.zebra = null; car.zebraDist = Infinity;
@@ -374,7 +435,7 @@ export class CarTraffic {
         const along = S[k * 3 + 2];
         if (along < car.zebraDist) { car.zebraDist = along; car.zebra = zb; }
         if (!zb.crossing && !zb.waiting) return;
-        const stop = along - CAR_HALF_LEN - 1.0;
+        const stop = along - car.half - 1.0;
         // Piétons seulement en attente : on ne pile pas si l'arrêt demanderait un freinage d'urgence.
         if (!zb.crossing && stop > 0 && (car.v * car.v) / (2 * stop) > 4.5) return;
         if (stop < gap) { gap = Math.max(0, stop); vLead = 0; }
@@ -413,11 +474,12 @@ export class CarTraffic {
       // Hauteur et tangage : chaussée sous l'avant et l'arrière (collisions statiques uniquement).
       const t0 = net.project(h0, car.x, car.z).t;
       const yEst = h0.ya + (h0.yb - h0.ya) * (t0 / h0.len);
-      const yf = agents.ground(car.x + fx * 1.35, car.z + fz * 1.35, Math.max(yEst, car.y));
-      const yb = agents.ground(car.x - fx * 1.35, car.z - fz * 1.35, Math.max(yEst, car.y));
+      const wb = Math.min(car.half * 0.63, 2.4);
+      const yf = agents.ground(car.x + fx * wb, car.z + fz * wb, Math.max(yEst, car.y));
+      const yb = agents.ground(car.x - fx * wb, car.z - fz * wb, Math.max(yEst, car.y));
       const yy = yf !== null && yb !== null ? (yf + yb) / 2 : yEst;
       car.y += (yy - car.y) * Math.min(1, dt * 12);
-      car.pitch = yf !== null && yb !== null ? Math.atan2(yf - yb, 2.7) : 0;
+      car.pitch = yf !== null && yb !== null ? Math.atan2(yf - yb, 2 * wb) : 0;
       const q = new THREE.Quaternion().setFromEuler(new THREE.Euler(-car.pitch, car.yaw, 0, 'YXZ'));
       car.body.setNextKinematicTranslation({ x: car.x, y: car.y + 0.75, z: car.z });
       car.body.setNextKinematicRotation({ x: q.x, y: q.y, z: q.z, w: q.w });

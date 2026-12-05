@@ -83,6 +83,10 @@ def fetch(raw, listfile, dst='public/models/traffic'):
         except Exception as e:
             failed.append(name); print(f'::error::{name} ({uid}) : {e}')
     json.dump(meta, open(os.path.join(dst, 'models.json'), 'w'), indent=1, ensure_ascii=False)
+    with open(os.path.join(dst, 'CREDITS.txt'), 'w') as f:
+        f.write('Véhicules PNJ de GTA Lyon : modèles Sketchfab, modifiés (réorientés, mis à l\'échelle, maillage allégé, textures réduites).\n\n')
+        for m in meta:
+            f.write(f"« {m['name']} » par {m['author']} ({m['profile']}) : {m['url']}\n  Licence : {m['licenseLabel'] or m['license']} (https://creativecommons.org/licenses/by/4.0/)\n\n")
     if failed: print('Échecs :', failed)
 
 if __name__ == '__main__':
