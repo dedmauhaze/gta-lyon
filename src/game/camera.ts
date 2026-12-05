@@ -12,6 +12,10 @@ export class ChaseCamera {
   private idle = 0;
   private initialized = false;
   mode: 'chase' | 'hood' = 'chase';
+  /** Inclinaison de repos (rad) : plus plongeante en ville photoréaliste, où les façades vues de près sont moins nettes. */
+  restPitch = 0.22;
+  /** Obstacles visuels supplémentaires (photomaillage) : distance du premier impact, ou null. */
+  occluder: ((origin: THREE.Vector3, dir: THREE.Vector3, len: number) => number | null) | null = null;
 
   constructor(private camera: THREE.PerspectiveCamera, el: HTMLElement, private world: RAPIER.World, private R: typeof RAPIER) {
     el.addEventListener('pointerdown', (e) => { this.dragging = true; el.setPointerCapture(e.pointerId); });
@@ -47,7 +51,7 @@ export class ChaseCamera {
       this.idle += dt;
       if (this.idle > 1.2) {
         this.yaw *= Math.exp(-dt * 2.5);
-        this.pitch += (0.22 - this.pitch) * (1 - Math.exp(-dt * 2));
+        this.pitch += (this.restPitch - this.pitch) * (1 - Math.exp(-dt * 2));
       }
     }
     const speedK = Math.min(Math.abs(speed) / 40, 1);
@@ -66,7 +70,10 @@ export class ChaseCamera {
     const len = dir.length();
     dir.normalize();
     const hit = this.world.castRay(new this.R.Ray(origin, dir), len, true, undefined, undefined, undefined, exclude);
-    if (hit) desired.copy(origin).addScaledVector(dir, Math.max(1.5, hit.timeOfImpact - 0.4));
+    let toi = hit ? hit.timeOfImpact : len;
+    const vis = this.occluder?.(origin, dir, toi);
+    if (vis != null) toi = Math.min(toi, vis);
+    if (toi < len) desired.copy(origin).addScaledVector(dir, Math.max(1.5, toi - 0.4));
 
     if (!this.initialized) { this.pos.copy(desired); this.look.copy(lookAt); this.initialized = true; }
     const k = 1 - Math.exp(-dt * 6);

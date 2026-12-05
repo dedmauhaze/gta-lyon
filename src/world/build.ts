@@ -90,6 +90,106 @@ export function buildWater(water: WaterBody[]): GeomArrays | null {
   return geo.toArrays();
 }
 
+/**
+ * Relief d'affichage au bord de l'eau : les sommets dans le fleuve reprennent la hauteur de la berge voisine
+ * (le sol reste plat jusqu'au quai, sans rampe étirée) ; le shader découpe ensuite le sol au contour exact
+ * du fleuve grâce au masque (waterMask), et des murs de quai verticaux descendent jusqu'à l'eau.
+ */
+export function fillWet(g: HeightGrid, water: WaterBody[]): HeightGrid {
+  const n = g.n, wet = new Uint8Array(n * n);
+  for (const w of water) {
+    for (let r = 0; r < n; r++) for (let c = 0; c < n; c++) {
+      if (wet[r * n + c]) continue;
+      if (pointInPolygon(g.minX + c * g.step, g.minZ + r * g.step, w.ring)) wet[r * n + c] = 1;
+    }
+  }
+  const h = g.h.slice();
+  for (let pass = 0; pass < 4; pass++) {
+    const next = wet.slice();
+    for (let r = 0; r < n; r++) for (let c = 0; c < n; c++) {
+      const k = r * n + c;
+      if (!wet[k]) continue;
+      let best = -Infinity;
+      for (let dr = -1; dr <= 1; dr++) for (let dc = -1; dc <= 1; dc++) {
+        const rr = r + dr, cc = c + dc;
+        if (rr < 0 || rr >= n || cc < 0 || cc >= n || wet[rr * n + cc]) continue;
+        best = Math.max(best, h[rr * n + cc]);
+      }
+      if (best > -Infinity) { h[k] = best; next[k] = 0; }
+    }
+    wet.set(next);
+  }
+  return { ...g, h };
+}
+
+/**
+ * Berges en plateau : le MNT (une maille ≈ 8 m) fait descendre le sol en pente douce jusqu'à l'eau là où Lyon a des
+ * quais maçonnés. Les sommets secs à moins de K mailles du fleuve sont relevés au niveau du sol situé juste derrière,
+ * pour que le mur de quai tombe à la verticale. Une voie basse (bas-port, cale) garde son relief.
+ */
+export function raiseBanks(g: HeightGrid, water: WaterBody[], roads: RoadData[], K = 2): HeightGrid {
+  const n = g.n, INF = 1e9, dist = new Int32Array(n * n).fill(INF);
+  let front: number[] = [];
+  for (const w of water) for (let r = 0; r < n; r++) for (let c = 0; c < n; c++) {
+    const k = r * n + c;
+    if (dist[k] && pointInPolygon(g.minX + c * g.step, g.minZ + r * g.step, w.ring)) { dist[k] = 0; front.push(k); }
+  }
+  if (!front.length) return g;
+  for (let d = 1; d <= K + 2 && front.length; d++) {
+    const next: number[] = [];
+    for (const k of front) {
+      const r = (k / n) | 0, c = k % n;
+      for (let dr = -1; dr <= 1; dr++) for (let dc = -1; dc <= 1; dc++) {
+        const rr = r + dr, cc = c + dc;
+        if (rr < 0 || rr >= n || cc < 0 || cc >= n) continue;
+        const q = rr * n + cc;
+        if (dist[q] === INF) { dist[q] = d; next.push(q); }
+      }
+    }
+    front = next;
+  }
+  const low = roads.filter((rd) => !rd.b);
+  const h = g.h.slice();
+  for (let r = 0; r < n; r++) for (let c = 0; c < n; c++) {
+    const k = r * n + c, d = dist[k];
+    if (d < 1 || d > K) continue;
+    let ref = -Infinity;
+    for (let dr = -K - 1; dr <= K + 1; dr++) for (let dc = -K - 1; dc <= K + 1; dc++) {
+      const rr = r + dr, cc = c + dc;
+      if (rr < 0 || rr >= n || cc < 0 || cc >= n) continue;
+      const q = rr * n + cc;
+      if (dist[q] > K && dist[q] <= K + 2) ref = Math.max(ref, g.h[q]);
+    }
+    if (ref <= h[k] || ref - h[k] > 9) continue;
+    const x = g.minX + c * g.step, z = g.minZ + r * g.step;
+    if (ref - h[k] > 1.5 && low.some((rd) => distToPolyline(x, z, rd.pts) < rd.w / 2 + 1.5)) continue;
+    h[k] = ref;
+  }
+  return { ...g, h };
+}
+
+/** Masque du fleuve (M×M, 255 = eau) par balayage de lignes, aligné sur les UV du relief. */
+export function waterMask(water: WaterBody[], minX: number, minZ: number, size: number, M: number): Uint8Array {
+  const out = new Uint8Array(M * M);
+  const px = size / M;
+  for (let row = 0; row < M; row++) {
+    const z = minZ + (row + 0.5) * px;
+    for (const w of water) {
+      const r = w.ring, xs: number[] = [];
+      for (let i = 0, j = r.length - 2; i < r.length; j = i, i += 2) {
+        const zi = r[i + 1], zj = r[j + 1];
+        if ((zi > z) !== (zj > z)) xs.push(r[i] + ((r[j] - r[i]) * (z - zi)) / (zj - zi));
+      }
+      xs.sort((a, b) => a - b);
+      for (let k = 0; k + 1 < xs.length; k += 2) {
+        const c0 = Math.max(0, Math.ceil((xs[k] - minX) / px - 0.5)), c1 = Math.min(M - 1, Math.floor((xs[k + 1] - minX) / px - 0.5));
+        for (let c = c0; c <= c1; c++) out[row * M + c] = 255;
+      }
+    }
+  }
+  return out;
+}
+
 /** Ajoute un triangle en garantissant une normale vers le haut. */
 function upTri(geo: Geom, a: number, b: number, c: number) {
   const P = geo.pos;
@@ -137,8 +237,9 @@ export function buildTerrain(g: HeightGrid): GeomArrays {
 
 const WALL_PALETTE: Record<number, number[][]> = {
   // Immeubles : pierre claire, ocres et roses lyonnais.
-  0: [[0.86, 0.80, 0.70], [0.88, 0.74, 0.56], [0.84, 0.64, 0.50], [0.90, 0.84, 0.74], [0.80, 0.70, 0.60], [0.92, 0.78, 0.62], [0.78, 0.55, 0.45], [0.88, 0.86, 0.80]],
-  1: [[0.92, 0.86, 0.74], [0.86, 0.72, 0.58], [0.95, 0.90, 0.82], [0.82, 0.66, 0.52]],
+  0: [[0.90, 0.83, 0.70], [0.90, 0.72, 0.48], [0.86, 0.58, 0.42], [0.93, 0.80, 0.62], [0.80, 0.62, 0.52], [0.92, 0.76, 0.50],
+    [0.76, 0.50, 0.40], [0.90, 0.88, 0.82], [0.84, 0.70, 0.56], [0.88, 0.66, 0.54], [0.80, 0.76, 0.66]],
+  1: [[0.92, 0.84, 0.68], [0.88, 0.68, 0.50], [0.95, 0.90, 0.82], [0.84, 0.62, 0.48], [0.90, 0.76, 0.54]],
   2: [[0.80, 0.76, 0.68], [0.74, 0.70, 0.64]],
   3: [[0.70, 0.72, 0.74], [0.82, 0.82, 0.80], [0.55, 0.58, 0.62], [0.90, 0.90, 0.88]],
   4: [[0.62, 0.60, 0.58], [0.70, 0.66, 0.60], [0.55, 0.56, 0.58]],
@@ -187,7 +288,7 @@ function triangulateRoof(geo: Geom, ring: number[], y: number, color: number[], 
   for (const [a, b, c] of tris) upTri(geo, base + a, base + b, base + c);
 }
 
-function addFace(geo: Geom, pts: number[][], color: number[], info: number[]) {
+function addFace(geo: Geom, pts: number[][], color: number[], info: number[], uvs?: number[][]) {
   // pts : 3 ou 4 sommets [x, y, z], ordre antihoraire vu de l'extérieur
   const [a, b, c] = pts;
   const ux = b[0] - a[0], uy = b[1] - a[1], uz = b[2] - a[2];
@@ -195,8 +296,89 @@ function addFace(geo: Geom, pts: number[][], color: number[], info: number[]) {
   let nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
   const l = Math.hypot(nx, ny, nz) || 1;
   nx /= l; ny /= l; nz /= l;
-  const ids = pts.map((p) => geo.vert(p[0], p[1], p[2], nx, ny, nz, p[0] + p[2], p[1], color, info));
+  const ids = pts.map((p, i) => geo.vert(p[0], p[1], p[2], nx, ny, nz, uvs ? uvs[i][0] : p[0] + p[2], uvs ? uvs[i][1] : p[1], color, info));
   if (ids.length === 4) geo.quad(ids[0], ids[1], ids[2], ids[3]); else geo.tri(ids[0], ids[1], ids[2]);
+}
+
+// ---------------------------------------------------------------------------
+// Modénature des immeubles anciens (LOD proche) : corniche, bandeau, balcons filants en saillie.
+// Les paramètres reprennent ceux du shader (createBuildingMaterial) pour rester alignés sur ses fenêtres.
+// ---------------------------------------------------------------------------
+
+const F_ORN = 3, F_RAIL = 4;
+/** fract() en float32, comme sur le GPU (la graine passe par un attribut Float32). */
+const fract32 = (r: number, k: number) => { const v = Math.fround(Math.fround(r) * Math.fround(k)); return v - Math.floor(v); };
+/** Le balcon filant aux 2e et 5e étages : même condition que dans le shader. */
+export function hasBalconies(seed: number, style: number) {
+  return (style === 0 || style === 1) && fract32(seed, 3.3) >= 0.4 && fract32(seed, 13.7) >= 0.25;
+}
+const STYLE_FLOOR_H = [3.25, 2.9];
+
+/** Anneau décalé vers l'extérieur de `d` mètres (sommets en onglet, longueur bornée). */
+function offsetRing(ring: number[], d: number): number[] {
+  const n = ring.length / 2, out: number[] = [];
+  for (let k = 0; k < n; k++) {
+    const p = (k + n - 1) % n, q = (k + 1) % n;
+    let ax = ring[k * 2] - ring[p * 2], az = ring[k * 2 + 1] - ring[p * 2 + 1];
+    let bx = ring[q * 2] - ring[k * 2], bz = ring[q * 2 + 1] - ring[k * 2 + 1];
+    const la = Math.hypot(ax, az) || 1, lb = Math.hypot(bx, bz) || 1;
+    ax /= la; az /= la; bx /= lb; bz /= lb;
+    let mx = -az - bz, mz = ax + bx;
+    const ml = Math.hypot(mx, mz);
+    if (ml < 1e-3) { mx = -bz; mz = bx; } else { mx /= ml; mz /= ml; }
+    const s = d / Math.max(mx * -bz + mz * bx, 0.4);
+    out.push(ring[k * 2] + mx * s, ring[k * 2 + 1] + mz * s);
+  }
+  return out;
+}
+
+/** Bande en saillie tout autour du bâtiment (corniche, bandeau) : faces avant, dessous et dessus. */
+function addBand(geo: Geom, ring: number[], y0: number, y1: number, depth: number, color: number[], info: number[], withTop = true) {
+  const out = offsetRing(ring, depth), n = ring.length / 2;
+  let u = 0;
+  for (let k = 0; k < n; k++) {
+    const q = (k + 1) % n;
+    const len = Math.hypot(ring[q * 2] - ring[k * 2], ring[q * 2 + 1] - ring[k * 2 + 1]);
+    if (len < 0.01) continue;
+    const ik = [ring[k * 2], 0, ring[k * 2 + 1]], iq = [ring[q * 2], 0, ring[q * 2 + 1]];
+    const ok = [out[k * 2], 0, out[k * 2 + 1]], oq = [out[q * 2], 0, out[q * 2 + 1]];
+    const at = (p: number[], y: number) => [p[0], y, p[2]];
+    const h = y1 - y0;
+    addFace(geo, [at(ok, y0), at(oq, y0), at(oq, y1), at(ok, y1)], color, info, [[u, 0], [u + len, 0], [u + len, h], [u, h]]);
+    addFace(geo, [at(ik, y0), at(iq, y0), at(oq, y0), at(ok, y0)], color, info, [[u, 0], [u + len, 0], [u + len, depth], [u, depth]]);
+    if (withTop) addFace(geo, [at(ik, y1), at(ok, y1), at(oq, y1), at(iq, y1)], color, info, [[u, 0], [u, depth], [u + len, depth], [u + len, 0]]);
+    u += len;
+  }
+}
+
+const BALC_DEPTH = 0.7, BALC_THICK = 0.16, RAIL_H = 1.0;
+
+/** Balcon filant d'un pan de mur : dalle de pierre en saillie et garde-corps ajouré (double face). */
+function addBalcony(geo: Geom, x0: number, z0: number, x1: number, z1: number, y: number, color: number[], info: number[], railInfo: number[]) {
+  const dx = x1 - x0, dz = z1 - z0, len = Math.hypot(dx, dz);
+  const tx = dx / len, tz = dz / len, nx = -tz, nz = tx;
+  const m = 0.35; // retrait aux angles du bâtiment
+  if (len < 2 * m + 2.5) return;
+  const ax = x0 + tx * m, az = z0 + tz * m, bx = x1 - tx * m, bz = z1 - tz * m;
+  const D = BALC_DEPTH, L = len - 2 * m;
+  const P = (x: number, z: number, out: number, yy: number) => [x + nx * out, yy, z + nz * out];
+  const yb = y - BALC_THICK;
+  // dalle : avant, dessous, dessus, deux joues
+  addFace(geo, [P(ax, az, D, yb), P(bx, bz, D, yb), P(bx, bz, D, y), P(ax, az, D, y)], color, info, [[0, 0], [L, 0], [L, BALC_THICK], [0, BALC_THICK]]);
+  addFace(geo, [P(ax, az, 0, yb), P(bx, bz, 0, yb), P(bx, bz, D, yb), P(ax, az, D, yb)], color, info, [[0, 0], [L, 0], [L, D], [0, D]]);
+  addFace(geo, [P(ax, az, 0, y), P(ax, az, D, y), P(bx, bz, D, y), P(bx, bz, 0, y)], color, info, [[0, 0], [0, D], [L, D], [L, 0]]);
+  addFace(geo, [P(ax, az, 0, yb), P(ax, az, D, yb), P(ax, az, D, y), P(ax, az, 0, y)], color, info, [[0, 0], [D, 0], [D, BALC_THICK], [0, BALC_THICK]]);
+  addFace(geo, [P(bx, bz, D, yb), P(bx, bz, 0, yb), P(bx, bz, 0, y), P(bx, bz, D, y)], color, info, [[0, 0], [D, 0], [D, BALC_THICK], [0, BALC_THICK]]);
+  // garde-corps : façade + retours latéraux, chacun visible des deux côtés
+  const r = D - 0.04, yt = y + RAIL_H, iron = [0.06, 0.06, 0.065];
+  const rail = (p0: number[], p1: number[], w: number) => {
+    const q0 = [p0[0], y, p0[2]], q1 = [p1[0], y, p1[2]], q2 = [p1[0], yt, p1[2]], q3 = [p0[0], yt, p0[2]];
+    addFace(geo, [q0, q1, q2, q3], iron, railInfo, [[0, 0], [w, 0], [w, RAIL_H], [0, RAIL_H]]);
+    addFace(geo, [q1, q0, q3, q2], iron, railInfo, [[w, 0], [0, 0], [0, RAIL_H], [w, RAIL_H]]);
+  };
+  rail(P(ax, az, r, y), P(bx, bz, r, y), L);
+  rail(P(ax, az, 0, y), P(ax, az, r, y), r);
+  rail(P(bx, bz, r, y), P(bx, bz, 0, y), r);
 }
 
 export function buildBuildings(list: BuildingData[], g: HeightGrid, collider: ColliderAcc | null): GeomArrays | null {
@@ -236,6 +418,30 @@ export function buildBuildings(list: BuildingData[], g: HeightGrid, collider: Co
       geo.quad(a, bb, c, d);
       collider?.quad([x0, base, z0], [x1, base, z1], [x1, top, z1], [x0, top, z0]);
       u += len;
+    }
+
+    // Modénature en relief, uniquement de près (le LOD lointain garde le décor peint).
+    if (collider && (b.s === 0 || b.s === 1) && b.h >= 6) {
+      const fh = STYLE_FLOOR_H[b.s], H = top - gavg;
+      const ornColor = wallColor.map((v) => Math.min(1, v * 1.07 + 0.04));
+      const ornInfo = [b.r, F_ORN, b.s, gavg];
+      const railInfo = [b.r, F_RAIL, b.s, gavg];
+      if (b.s === 0) {
+        addBand(geo, ring, top - 0.55, top, 0.42, ornColor, ornInfo); // corniche
+        if (H > fh * 2) addBand(geo, ring, gavg + fh - 0.12, gavg + fh + 0.14, 0.14, ornColor, ornInfo, false); // bandeau sur le rez-de-chaussée
+      } else {
+        addBand(geo, ring, top - 0.22, top, 0.3, ornColor, ornInfo); // débord de toit
+      }
+      if (hasBalconies(b.r, b.s)) {
+        for (const j of [2, 5]) {
+          if ((j + 1) * fh > H - 0.3) continue;
+          const y = gavg + j * fh + 0.02;
+          for (let k = 0; k < n; k++) {
+            const q = (k + 1) % n;
+            addBalcony(geo, ring[k * 2], ring[k * 2 + 1], ring[q * 2], ring[q * 2 + 1], y, ornColor, ornInfo, railInfo);
+          }
+        }
+      }
     }
 
     // Toiture : brisis « à la lyonnaise » (mansarde) ou croupe, sinon toit plat.
@@ -287,12 +493,111 @@ const SIDEWALK = 2.4;
 const ASPHALT_Y = 0.16;
 const SIDEWALK_Y = 0.09;
 
+/**
+ * Abaisse le relief sous les chaussées et trottoirs (copie de la grille, réservée au maillage du sol) :
+ * chaque sommet du couloir descend vers le minimum de son voisinage (16 cm au plus). Le relief interpolé reste
+ * ainsi toujours sous le ruban de route, qui échantillonne la grille d'origine (plus de plaques de sol
+ * qui percent la chaussée sur les talus et les quais).
+ */
+export function carveRoads(g: HeightGrid, roads: RoadData[]): HeightGrid {
+  const n = g.n;
+  const mask = new Uint8Array(n * n);
+  for (const road of roads) {
+    if (road.b) continue;
+    const reach = road.w / 2 + SIDEWALK + g.step;
+    const p = road.pts;
+    for (let k = 2; k < p.length; k += 2) {
+      const ax = p[k - 2], az = p[k - 1], bx = p[k], bz = p[k + 1];
+      const c0 = Math.max(0, Math.floor((Math.min(ax, bx) - reach - g.minX) / g.step));
+      const c1 = Math.min(n - 1, Math.ceil((Math.max(ax, bx) + reach - g.minX) / g.step));
+      const r0 = Math.max(0, Math.floor((Math.min(az, bz) - reach - g.minZ) / g.step));
+      const r1 = Math.min(n - 1, Math.ceil((Math.max(az, bz) + reach - g.minZ) / g.step));
+      const dx = bx - ax, dz = bz - az, l2 = dx * dx + dz * dz || 1;
+      for (let r = r0; r <= r1; r++) for (let c = c0; c <= c1; c++) {
+        const x = g.minX + c * g.step, z = g.minZ + r * g.step;
+        const t = Math.min(1, Math.max(0, ((x - ax) * dx + (z - az) * dz) / l2));
+        if (Math.hypot(x - ax - dx * t, z - az - dz * t) <= reach) mask[r * n + c] = 1;
+      }
+    }
+  }
+  const h = g.h.slice();
+  for (let r = 0; r < n; r++) for (let c = 0; c < n; c++) {
+    if (!mask[r * n + c]) continue;
+    let m = g.h[r * n + c];
+    for (let dr = -1; dr <= 1; dr++) for (let dc = -1; dc <= 1; dc++) {
+      const rr = r + dr, cc = c + dc;
+      if (rr >= 0 && rr < n && cc >= 0 && cc < n) m = Math.min(m, g.h[rr * n + cc]);
+    }
+    // Abaissement borné : au bord d'un quai, le voisin est le lit du fleuve (pas de fosse le long des berges).
+    h[r * n + c] = Math.max(m, g.h[r * n + c] - 0.12) - 0.04;
+  }
+  return { ...g, h };
+}
+
+function distToPolyline(x: number, z: number, p: number[]): number {
+  let best = Infinity;
+  for (let k = 2; k < p.length; k += 2) {
+    const ax = p[k - 2], az = p[k - 1], dx = p[k] - ax, dz = p[k + 1] - az;
+    const t = Math.min(1, Math.max(0, ((x - ax) * dx + (z - az) * dz) / (dx * dx + dz * dz || 1)));
+    best = Math.min(best, Math.hypot(x - ax - dx * t, z - az - dz * t));
+  }
+  return best;
+}
+
+/** Test « point dans l'eau » avec boîtes englobantes (les voies ne passent jamais réellement sur l'eau hors ponts). */
+export function waterTester(rings: number[][]): (x: number, z: number) => boolean {
+  const boxes = rings.map((r) => {
+    let x0 = Infinity, z0 = Infinity, x1 = -Infinity, z1 = -Infinity;
+    for (let k = 0; k < r.length; k += 2) { x0 = Math.min(x0, r[k]); x1 = Math.max(x1, r[k]); z0 = Math.min(z0, r[k + 1]); z1 = Math.max(z1, r[k + 1]); }
+    return [x0, z0, x1, z1];
+  });
+  return (x, z) => rings.some((r, i) => {
+    const b = boxes[i];
+    return x >= b[0] && x <= b[2] && z >= b[1] && z <= b[3] && pointInPolygon(x, z, r);
+  });
+}
+
 export function buildRoads(
   roads: RoadData[], g: HeightGrid, bridgeEnds: BridgeEnds, collider: ColliderAcc | null,
+  inWater: (x: number, z: number) => boolean = () => false,
+  quays?: { water: WaterBody[]; vis: HeightGrid; size: number },
 ): { geom: GeomArrays | null; spawns: number[] } {
   const geo = new Geom();
   const spawns: number[] = [];
   const white = [1, 1, 1];
+
+  // Extrémités de ponts : les rues qui s'y raccordent rejoignent progressivement la hauteur du tablier
+  // (sinon marche ou trou entre le pont et le quai, le relief étant grossier au bord du fleuve).
+  const anchors: number[] = [];
+  roads.forEach((r, ri) => {
+    const he = bridgeEnds[ri];
+    if (r.b && r.e && he) anchors.push(r.e[0], r.e[1], he[0], r.e[2], r.e[3], he[1]);
+  });
+  const BLEND = 18;
+  const terrainAt = (x: number, z: number) => {
+    const h = sampleHeight(g, x, z);
+    let best = BLEND, ah = h;
+    for (let a = 0; a < anchors.length; a += 3) {
+      const d = Math.hypot(x - anchors[a], z - anchors[a + 1]);
+      if (d < best) { best = d; ah = anchors[a + 2]; }
+    }
+    if (best >= BLEND) return h;
+    const t = best / BLEND, w = 1 - t * t * (3 - 2 * t);
+    return h + (ah - h) * w;
+  };
+
+  // Carrefours (voies carrossables) : passages piétons de part et d'autre.
+  const junction = new Map<string, { roads: Set<number>; w: number }>();
+  const jkey = (x: number, z: number) => Math.round(x * 2) + ',' + Math.round(z * 2);
+  roads.forEach((r, ri) => {
+    if (r.b || r.c > ROAD_CLASS.residential) return;
+    for (let k = 0; k < r.pts.length; k += 2) {
+      const key = jkey(r.pts[k], r.pts[k + 1]);
+      const j = junction.get(key) ?? junction.set(key, { roads: new Set(), w: 0 }).get(key)!;
+      j.roads.add(ri);
+      j.w = Math.max(j.w, r.w);
+    }
+  });
 
   roads.forEach((road, ri) => {
     const pts = densify(road.pts, 5);
@@ -307,13 +612,68 @@ export function buildRoads(
       // léger bombé au milieu du pont
       return ends[0] + (ends[1] - ends[0]) * t + Math.sin(t * Math.PI) * 0.8;
     };
-    const ground = (x: number, z: number) => deckY(x, z) ?? sampleHeight(g, x, z);
+    const ground = (x: number, z: number) => deckY(x, z) ?? terrainAt(x, z);
     const classLift = (8 - road.c) * 0.004;
+
+    // Profil en long (hors ponts) : un sommet qui tombe dans le polygone du fleuve (bord de quai, culée)
+    // reprend la hauteur interpolée entre ses voisins à sec — sinon la chaussée plonge sous l'eau et laisse
+    // un « vide » entre la rue et le pont.
+    const prof = new Float64Array(n), wet = new Uint8Array(n);
+    for (let k = 0; k < n; k++) {
+      const x = pts[k * 2], z = pts[k * 2 + 1];
+      prof[k] = ground(x, z);
+      wet[k] = !ends && inWater(x, z) ? 1 : 0;
+    }
+    if (!ends) {
+      for (let k = 0; k < n;) {
+        if (!wet[k]) { k++; continue; }
+        let e = k;
+        while (e < n && wet[e]) e++;
+        const a = k > 0 ? prof[k - 1] : NaN, b = e < n ? prof[e] : NaN;
+        for (let q = k; q < e; q++) {
+          const t = (q - k + 1) / (e - k + 1);
+          prof[q] = Number.isNaN(a) ? (Number.isNaN(b) ? prof[q] : b) : Number.isNaN(b) ? a : a + (b - a) * t;
+        }
+        k = e;
+      }
+    }
+    /** Hauteur d'un bord de ruban : suit le dévers du relief, mais sans décrocher de l'axe (berges, talus). */
+    const edgeY = (k: number, ex: number, ez: number) => {
+      if (ends) return prof[k];
+      if (inWater(ex, ez)) return prof[k];
+      return Math.min(prof[k] + 0.3, Math.max(prof[k] - 0.3, terrainAt(ex, ez)));
+    };
+
+    // Ponts : voies parallèles d'un même ouvrage (deux sens séparés) → pas de parapet entre elles, on comble.
+    const shared: Record<number, number> = {};
+    if (ends) {
+      const mid = Math.floor(n / 2);
+      const mx = pts[mid * 2], mz = pts[mid * 2 + 1];
+      for (const side of [1, -1]) {
+        roads.forEach((o, oi) => {
+          if (oi === ri || !o.b) return;
+          const d = distToPolyline(mx, mz, o.pts);
+          const gap = d - road.w / 2 - o.w / 2;
+          if (gap > 14 || gap < -1) return;
+          // côté : l'autre voie est-elle à gauche (+) ou à droite (−) ?
+          const k = Math.min(n - 2, mid);
+          const tx = pts[(k + 1) * 2] - pts[k * 2], tz = pts[(k + 1) * 2 + 1] - pts[k * 2 + 1];
+          let best = Infinity, bx = 0, bz = 0;
+          for (let q = 0; q < o.pts.length; q += 2) {
+            const dd = Math.hypot(o.pts[q] - mx, o.pts[q + 1] - mz);
+            if (dd < best) { best = dd; bx = o.pts[q]; bz = o.pts[q + 1]; }
+          }
+          const s = Math.sign(-tz * (bx - mx) + tx * (bz - mz)) || 1;
+          if (s === side) shared[side] = Math.min(shared[side] ?? Infinity, Math.max(0, gap / 2));
+        });
+      }
+    }
+    const bridgeWalk = ends && road.c >= ROAD_CLASS.primary && road.c <= ROAD_CLASS.residential ? SIDEWALK : 0;
 
     const variants: { w: number; y: number; kind: number }[] = [];
     if (road.c === ROAD_CLASS.pedestrian) variants.push({ w: road.w, y: SIDEWALK_Y + 0.01, kind: 2 });
     else {
-      if (road.c >= ROAD_CLASS.primary && road.c <= ROAD_CLASS.residential && !road.b) variants.push({ w: road.w + SIDEWALK * 2, y: SIDEWALK_Y, kind: 1 });
+      if (road.c >= ROAD_CLASS.primary && road.c <= ROAD_CLASS.residential) variants.push({ w: road.w + SIDEWALK * 2, y: SIDEWALK_Y, kind: 1 });
       variants.push({ w: road.w, y: ASPHALT_Y + classLift, kind: 0 });
     }
 
@@ -336,53 +696,166 @@ export function buildRoads(
       if (k > 0) dist.push(dist[k - 1] + Math.hypot(pts[k * 2] - pts[k * 2 - 2], pts[k * 2 + 1] - pts[k * 2 - 1]));
     }
 
-    for (const vr of variants) {
+    const curbInfo = [road.c, road.w, road.o ? 1 : 0, 3];
+    const granite = [0.56, 0.55, 0.53];
+    variants.forEach((vr, vi) => {
       const half = vr.w / 2;
       const info = [road.c, road.w, road.o ? 1 : 0, vr.kind];
-      let prevL = -1, prevR = -1;
+      // Bord extérieur du ruban le plus large : face de bordure en granit (pas de vide sous la route).
+      const skirt = vi === 0 && !ends;
+      // Ponts : le trottoir s'étend jusqu'à la voie jumelle (pas de vide ni de parapet au milieu de l'ouvrage).
+      const extL = ends && vr.kind === 1 ? shared[1] ?? 0 : 0, extR = ends && vr.kind === 1 ? shared[-1] ?? 0 : 0;
+      let prevL = -1, prevR = -1, prevLb = -1, prevRb = -1;
       for (let k = 0; k < n; k++) {
         const x = pts[k * 2], z = pts[k * 2 + 1];
-        const lx = x + nrm[k * 2] * half, lz = z + nrm[k * 2 + 1] * half;
-        const rx = x - nrm[k * 2] * half, rz = z - nrm[k * 2 + 1] * half;
-        const ly = (ends ? ground(x, z) : sampleHeight(g, lx, lz)) + vr.y;
-        const ry = (ends ? ground(x, z) : sampleHeight(g, rx, rz)) + vr.y;
+        const lx = x + nrm[k * 2] * (half + extL), lz = z + nrm[k * 2 + 1] * (half + extL);
+        const rx = x - nrm[k * 2] * (half + extR), rz = z - nrm[k * 2 + 1] * (half + extR);
+        const ly = edgeY(k, lx, lz) + vr.y;
+        const ry = edgeY(k, rx, rz) + vr.y;
         const L = geo.vert(lx, ly, lz, 0, 1, 0, 0, dist[k], white, info);
         const R = geo.vert(rx, ry, rz, 0, 1, 0, 1, dist[k], white, info);
+        let Lt = -1, Lb = -1, Rt = -1, Rb = -1;
+        if (skirt) {
+          const nx = nrm[k * 2], nz = nrm[k * 2 + 1], nl = Math.hypot(nx, nz) || 1;
+          Lt = geo.vert(lx, ly, lz, nx / nl, 0, nz / nl, 0, dist[k], granite, curbInfo);
+          // Bordure descendue jusqu'au relief (au bord d'un quai : mur de pierre jusqu'au lit du fleuve).
+          const drop = (y: number, ex: number, ez: number) => Math.min(y - 0.6, Math.max(y - 12, terrainAt(ex + nx * 0.8, ez + nz * 0.8) - 0.3));
+          Lb = geo.vert(lx, drop(ly, lx, lz), lz, nx / nl, 0, nz / nl, 0, dist[k], granite, curbInfo);
+          Rt = geo.vert(rx, ry, rz, -nx / nl, 0, -nz / nl, 1, dist[k], granite, curbInfo);
+          Rb = geo.vert(rx, drop(ry, rx - nx * 1.6, rz - nz * 1.6), rz, -nx / nl, 0, -nz / nl, 1, dist[k], granite, curbInfo);
+        }
         if (k > 0) {
           // (prevL, L, R, prevR) : normale vers le haut
           geo.quad(prevL, L, R, prevR);
-          if (ends && collider && vr.kind === 0) {
+          if (skirt) {
+            geo.quad(prevLb - 1, prevLb, Lb, Lt); // gauche, vers l'extérieur
+            geo.quad(prevRb - 1, Rt, Rb, prevRb); // droite, vers l'extérieur
+          }
+          if (collider) {
             const P = geo.pos;
             const v = (i: number) => [P[i * 3], P[i * 3 + 1], P[i * 3 + 2]] as [number, number, number];
             collider.quad(v(prevR), v(R), v(L), v(prevL));
           }
         }
-        prevL = L; prevR = R;
+        prevL = L; prevR = R; prevLb = Lb; prevRb = Rb;
+      }
+    });
+
+    // Tablier de pont : sous-face, flancs, parapets en pierre avec couvertine (côtés extérieurs seulement).
+    if (ends) {
+      const stone = [0.74, 0.70, 0.64];
+      const sideInfo = [road.c, road.w, 0, 3];
+      const DECK = 1.3, PH = 0.95, PW = 0.4;
+      const yAt = (k: number) => prof[k] + ASPHALT_Y;
+      const outOf = (side: number) => road.w / 2 + bridgeWalk + (shared[side] ?? 0);
+      for (const side of [1, -1]) {
+        const out = outOf(side);
+        const P = (k: number, d: number) => [pts[k * 2] + nrm[k * 2] * d * side, pts[k * 2 + 1] + nrm[k * 2 + 1] * d * side];
+        for (let k = 1; k < n; k++) {
+          const ya = yAt(k - 1), yb = yAt(k);
+          const face = (da: number, y0a: number, y0b: number, y1a: number, y1b: number, outward: boolean) => {
+            const [ax, az] = P(k - 1, da), [bx, bz] = P(k, da);
+            const f = (outward ? side > 0 : side < 0)
+              ? [[ax, y0a, az], [bx, y0b, bz], [bx, y1b, bz], [ax, y1a, az]]
+              : [[bx, y0b, bz], [ax, y0a, az], [ax, y1a, az], [bx, y1b, bz]];
+            addFace(geo, f, stone, sideInfo);
+            return f;
+          };
+          // Sous-face du tablier (visible depuis les quais et l'eau).
+          if (side > 0) {
+            const o2 = outOf(-1);
+            const [ax, az] = P(k - 1, out), [bx, bz] = P(k, out), [cx, cz] = P(k, -o2), [dx, dz] = P(k - 1, -o2);
+            addFace(geo, [[dx, ya - DECK, dz], [cx, yb - DECK, cz], [bx, yb - DECK, bz], [ax, ya - DECK, az]], stone, sideInfo);
+          }
+          if (shared[side] !== undefined) continue;
+          face(out, ya - DECK, yb - DECK, ya + PH, yb + PH, true); // flanc extérieur + parapet
+          const inner = face(out - PW, ya, yb, ya + PH, yb + PH, false);
+          collider?.quad(inner[0] as never, inner[1] as never, inner[2] as never, inner[3] as never);
+          // couvertine
+          const [ax, az] = P(k - 1, out), [bx, bz] = P(k, out), [cx, cz] = P(k, out - PW), [dx, dz] = P(k - 1, out - PW);
+          const top = [[ax, ya + PH, az], [bx, yb + PH, bz], [cx, yb + PH, cz], [dx, ya + PH, dz]];
+          addFace(geo, side > 0 ? top : [top[3], top[2], top[1], top[0]], stone, sideInfo);
+        }
+      }
+      // Piles en pierre avec avant-becs, à intervalles réguliers sur toute la longueur de l'ouvrage (calés sur
+      // les extrémités complètes du pont : mêmes positions d'une tuile à l'autre), seulement dans l'eau.
+      if (road.e) {
+        const [ex0, ez0, ex1, ez1] = road.e;
+        const L = Math.hypot(ex1 - ex0, ez1 - ez0);
+        const spans = Math.max(1, Math.round(L / 42));
+        const sp = L / spans;
+        const along = (x: number, z: number) => ((x - ex0) * (ex1 - ex0) + (z - ez0) * (ez1 - ez0)) / (L || 1);
+        const wl = outOf(1), wr = outOf(-1);
+        for (let k = 1; k < n; k++) {
+          const s0 = along(pts[(k - 1) * 2], pts[(k - 1) * 2 + 1]), s1 = along(pts[k * 2], pts[k * 2 + 1]);
+          for (let q = 1; q < spans; q++) {
+            const sq = q * sp;
+            if ((sq - s0) * (sq - s1) > 0 || s0 === s1) continue;
+            const f = (sq - s0) / (s1 - s0);
+            const cx = pts[(k - 1) * 2] + (pts[k * 2] - pts[(k - 1) * 2]) * f, cz = pts[(k - 1) * 2 + 1] + (pts[k * 2 + 1] - pts[(k - 1) * 2 + 1]) * f;
+            if (!inWater(cx, cz)) continue;
+            const top = prof[k - 1] + (prof[k] - prof[k - 1]) * f + ASPHALT_Y - DECK;
+            const bot = Math.min(top - 2, terrainAt(cx, cz) - 1);
+            const tx = pts[k * 2] - pts[(k - 1) * 2], tz = pts[k * 2 + 1] - pts[(k - 1) * 2 + 1], tl = Math.hypot(tx, tz) || 1;
+            const ux = tx / tl, uz = tz / tl, nx = -uz, nz = ux; // u : le long du pont, n : en travers (gauche)
+            const T = 1.6, nose = 1.8;
+            // Contour : rectangle en travers du tablier, prolongé par une pointe de chaque côté (avant-becs).
+            const ring2: number[][] = [
+              [wl + 0.8 + nose, 0], [wl + 0.8, T], [-(wr + 0.8), T], [-(wr + 0.8) - nose, 0], [-(wr + 0.8), -T], [wl + 0.8, -T],
+            ];
+            const pt = (a: number[]) => [cx + nx * a[0] + ux * a[1], cz + nz * a[0] + uz * a[1]];
+            for (let e = 0; e < ring2.length; e++) {
+              const [ax, az] = pt(ring2[e]), [bx, bz] = pt(ring2[(e + 1) % ring2.length]);
+              const mx = (ax + bx) / 2 - cx, mz = (az + bz) / 2 - cz;
+              faceToward(geo, [[ax, bot, az], [bx, bot, bz], [bx, top, bz], [ax, top, az]], mx, mz, stone, sideInfo);
+            }
+          }
+        }
       }
     }
 
-    // Tablier de pont : flancs et parapets.
-    if (ends) {
-      const half = road.w / 2;
-      const stone = [0.72, 0.68, 0.62];
-      const sideInfo = [road.c, road.w, 0, 3];
-      for (const side of [1, -1]) {
-        for (let k = 1; k < n; k++) {
-          const ax = pts[(k - 1) * 2] + nrm[(k - 1) * 2] * half * side, az = pts[(k - 1) * 2 + 1] + nrm[(k - 1) * 2 + 1] * half * side;
-          const bx = pts[k * 2] + nrm[k * 2] * half * side, bz = pts[k * 2 + 1] + nrm[k * 2 + 1] * half * side;
-          const ay = ground(pts[(k - 1) * 2], pts[(k - 1) * 2 + 1]) + ASPHALT_Y;
-          const by = ground(pts[k * 2], pts[k * 2 + 1]) + ASPHALT_Y;
-          // ordre selon le côté pour que la face regarde vers l'extérieur
-          const quadPts = (y0a: number, y0b: number, y1a: number, y1b: number) => side < 0
-            ? [[bx, y0b, bz], [ax, y0a, az], [ax, y1a, az], [bx, y1b, bz]]
-            : [[ax, y0a, az], [bx, y0b, bz], [bx, y1b, bz], [ax, y1a, az]];
-          addFace(geo, quadPts(ay - 1.4, by - 1.4, ay + 0.9, by + 0.9), stone, sideInfo);
-          // face intérieure du parapet
-          const inner = side < 0
-            ? [[ax, ay, az], [bx, by, bz], [bx, by + 0.9, bz], [ax, ay + 0.9, az]]
-            : [[bx, by, bz], [ax, ay, az], [ax, ay + 0.9, az], [bx, by + 0.9, bz]];
-          addFace(geo, inner, stone, sideInfo);
-          collider?.quad(inner[0] as never, inner[1] as never, inner[2] as never, inner[3] as never);
+    // Passages piétons (bandes blanches parallèles à la chaussée) à l'entrée de chaque carrefour.
+    if (!ends && road.c >= ROAD_CLASS.primary && road.c <= ROAD_CLASS.residential && road.w >= 5) {
+      const total = dist[n - 1];
+      const at = (sAlong: number) => {
+        let k = 1;
+        while (k < n - 1 && dist[k] < sAlong) k++;
+        const f = Math.min(1, Math.max(0, (sAlong - dist[k - 1]) / ((dist[k] - dist[k - 1]) || 1)));
+        const x = pts[(k - 1) * 2] + (pts[k * 2] - pts[(k - 1) * 2]) * f, z = pts[(k - 1) * 2 + 1] + (pts[k * 2 + 1] - pts[(k - 1) * 2 + 1]) * f;
+        const kk = f < 0.5 ? k - 1 : k;
+        return { x, z, k: kk, nx: nrm[kk * 2], nz: nrm[kk * 2 + 1] };
+      };
+      const zinfo = [road.c, road.w, 0, 4];
+      const half = road.w / 2 - 0.2;
+      const lift = ASPHALT_Y + classLift + 0.025;
+      const zebras: number[] = [];
+      for (let q = 0; q < road.pts.length; q += 2) {
+        const j = junction.get(jkey(road.pts[q], road.pts[q + 1]));
+        if (!j || j.roads.size < 2) continue;
+        // Abscisse de ce nœud le long de la polyligne densifiée.
+        let s0 = 0, best = Infinity;
+        for (let k = 0; k < n; k++) {
+          const d = Math.hypot(pts[k * 2] - road.pts[q], pts[k * 2 + 1] - road.pts[q + 1]);
+          if (d < best) { best = d; s0 = dist[k]; }
+        }
+        const off = j.w / 2 + 2.6;
+        for (const dir of [-1, 1]) {
+          const sc = s0 + dir * off;
+          if (sc - 1.5 < 0 || sc + 1.5 > total) continue;
+          // Pas deux passages à moins de 25 m (places et carrefours rapprochés).
+          if (zebras.some((z) => Math.abs(z - sc) < 25)) continue;
+          zebras.push(sc);
+          const A = at(sc - 1.5), B = at(sc + 1.5);
+          const corner = (P: typeof A, side: number) => {
+            const ex = P.x + P.nx * half * side, ez = P.z + P.nz * half * side;
+            return [ex, edgeY(P.k, ex, ez) + lift, ez];
+          };
+          const aL = corner(A, 1), aR = corner(A, -1), bL = corner(B, 1), bR = corner(B, -1);
+          const i0 = geo.vert(aL[0], aL[1], aL[2], 0, 1, 0, 0, 0, white, zinfo);
+          const i1 = geo.vert(bL[0], bL[1], bL[2], 0, 1, 0, 0, 3, white, zinfo);
+          const i2 = geo.vert(bR[0], bR[1], bR[2], 0, 1, 0, 1, 3, white, zinfo);
+          const i3 = geo.vert(aR[0], aR[1], aR[2], 0, 1, 0, 1, 0, white, zinfo);
+          geo.quad(i0, i1, i2, i3);
         }
       }
     }
@@ -392,11 +865,70 @@ export function buildRoads(
       for (let k = 1; k < n - 1; k += 8) {
         const x = pts[k * 2], z = pts[k * 2 + 1];
         const heading = Math.atan2(pts[(k + 1) * 2] - pts[(k - 1) * 2], pts[(k + 1) * 2 + 1] - pts[(k - 1) * 2 + 1]);
-        spawns.push(x, sampleHeight(g, x, z) + ASPHALT_Y, z, heading);
+        spawns.push(x, terrainAt(x, z) + ASPHALT_Y, z, heading);
       }
     }
   });
+  if (quays) buildQuays(geo, roads, quays.water, quays.vis, quays.size, inWater, collider);
   return { geom: geo.toArrays(), spawns };
+}
+
+/** Face plane orientée vers `dir` (x, z). */
+function faceToward(geo: Geom, f: number[][], dx: number, dz: number, color: number[], info: number[]) {
+  const [a, b, c] = f;
+  const nx = (b[1] - a[1]) * (c[2] - a[2]) - (b[2] - a[2]) * (c[1] - a[1]);
+  const nz = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+  addFace(geo, nx * dx + nz * dz >= 0 ? f : [...f].reverse(), color, info);
+}
+
+/**
+ * Murs de quai en pierre de taille le long du fleuve (du niveau de la berge jusque sous l'eau), avec parapet
+ * sur les quais hauts — sauf aux têtes de pont et aux rampes, où une voie descend vers l'eau.
+ */
+function buildQuays(geo: Geom, roads: RoadData[], water: WaterBody[], vis: HeightGrid, size: number,
+  inWater: (x: number, z: number) => boolean, collider: ColliderAcc | null) {
+  const stone = [0.80, 0.76, 0.68];
+  const info = [ROAD_CLASS.residential, 6, 0, 3];
+  const x0 = vis.minX, z0 = vis.minZ, x1 = x0 + size, z1 = z0 + size;
+  const onBorder = (x: number, z: number) => Math.min(Math.abs(x - x0), Math.abs(x - x1), Math.abs(z - z0), Math.abs(z - z1)) < 0.05;
+  // Voies qui franchissent la berge : ponts, et voies dont un point tombe dans l'eau (cales, rampes).
+  const crossing = roads.filter((r) => r.b || (() => { for (let k = 0; k < r.pts.length; k += 2) if (inWater(r.pts[k], r.pts[k + 1])) return true; return false; })());
+  const PH = 1.0, PW = 0.45;
+  for (const w of water) {
+    const r = w.ring, m = r.length / 2;
+    const bottom = w.level - 1.5;
+    for (let e = 0; e < m; e++) {
+      const ax = r[e * 2], az = r[e * 2 + 1], bx = r[((e + 1) % m) * 2], bz = r[((e + 1) % m) * 2 + 1];
+      if (onBorder(ax, az) && onBorder(bx, bz) && (Math.abs(ax - bx) < 0.05 || Math.abs(az - bz) < 0.05)) continue;
+      const len = Math.hypot(bx - ax, bz - az);
+      if (len < 0.01) continue;
+      let nx = -(bz - az) / len, nz = (bx - ax) / len; // normale sortante (vers la terre)
+      const mx = (ax + bx) / 2, mz = (az + bz) / 2;
+      if (pointInPolygon(mx + nx * 0.3, mz + nz * 0.3, r)) { nx = -nx; nz = -nz; }
+      const steps = Math.max(1, Math.ceil(len / 4));
+      for (let s = 0; s < steps; s++) {
+        const t0 = s / steps, t1 = (s + 1) / steps;
+        const px = ax + (bx - ax) * t0, pz = az + (bz - az) * t0, qx = ax + (bx - ax) * t1, qz = az + (bz - az) * t1;
+        const ty = Math.max(w.level + 0.4, sampleHeight(vis, px + nx * 1.2, pz + nz * 1.2));
+        const uy = Math.max(w.level + 0.4, sampleHeight(vis, qx + nx * 1.2, qz + nz * 1.2));
+        const cx = (px + qx) / 2, cz = (pz + qz) / 2;
+        const open = Math.min(ty, uy) - w.level < 2.2 || crossing.some((rd) => distToPolyline(cx, cz, rd.pts) < rd.w / 2 + (rd.b ? 4 : 2.5));
+        const hp = open ? 0 : PH;
+        // Parement côté fleuve.
+        faceToward(geo, [[px, bottom, pz], [qx, bottom, qz], [qx, uy + hp, qz], [px, ty + hp, pz]], -nx, -nz, stone, info);
+        if (!hp) continue;
+        // Parapet : face côté quai, couvertine.
+        const ix = nx * PW, iz = nz * PW;
+        const inner = [[px + ix, ty, pz + iz], [qx + ix, uy, qz + iz], [qx + ix, uy + hp, qz + iz], [px + ix, ty + hp, pz + iz]];
+        faceToward(geo, inner, nx, nz, stone, info);
+        const top = [[px, ty + hp, pz], [qx, uy + hp, qz], [qx + ix, uy + hp, qz + iz], [px + ix, ty + hp, pz + iz]];
+        const [a, b, c] = top;
+        const ny = (b[2] - a[2]) * (c[0] - a[0]) - (b[0] - a[0]) * (c[2] - a[2]);
+        addFace(geo, ny >= 0 ? top : [...top].reverse(), stone, info);
+        collider?.quad(inner[0], inner[1], inner[2], inner[3]);
+      }
+    }
+  }
 }
 
 /** Rails de tramway : deux files de rails par voie. */
@@ -453,4 +985,165 @@ export class ColliderAcc {
   toArrays() {
     return { position: new Float32Array(this.pos), index: new Uint32Array(this.idx) };
   }
+}
+
+// ---------------------------------------------------------------------------
+// Mobilier urbain (LOD proche) : lampadaires, potelets, feux tricolores, bancs.
+// ---------------------------------------------------------------------------
+
+export const PROP = { lamp: 0, bollard: 1, signal: 2, bench: 3, car: 4 } as const;
+
+/** Grille grossière des emprises de bâtiments, pour ne rien poser dans un immeuble. */
+function buildingIndex(list: BuildingData[], cell = 16) {
+  const map = new Map<string, number[]>();
+  list.forEach((b, i) => {
+    let x0 = Infinity, x1 = -Infinity, z0 = Infinity, z1 = -Infinity;
+    for (let k = 0; k < b.pts.length; k += 2) { x0 = Math.min(x0, b.pts[k]); x1 = Math.max(x1, b.pts[k]); z0 = Math.min(z0, b.pts[k + 1]); z1 = Math.max(z1, b.pts[k + 1]); }
+    for (let cx = Math.floor(x0 / cell); cx <= Math.floor(x1 / cell); cx++) for (let cz = Math.floor(z0 / cell); cz <= Math.floor(z1 / cell); cz++) {
+      const key = cx + ',' + cz;
+      (map.get(key) ?? map.set(key, []).get(key)!).push(i);
+    }
+  });
+  return (x: number, z: number, margin = 0.6) => {
+    const ids = map.get(Math.floor(x / cell) + ',' + Math.floor(z / cell));
+    if (!ids) return false;
+    for (const i of ids) {
+      const r = list[i].pts;
+      if (pointInPolygon(x, z, r) || pointInPolygon(x + margin, z, r) || pointInPolygon(x - margin, z, r)
+        || pointInPolygon(x, z + margin, r) || pointInPolygon(x, z - margin, r)) return true;
+    }
+    return false;
+  };
+}
+
+/** Instances [x, y, z, cap, type] × n. */
+export function buildProps(roads: RoadData[], buildings: BuildingData[], g: HeightGrid, collider: ColliderAcc | null = null): Float32Array {
+  const out: number[] = [];
+  const inBuilding = buildingIndex(buildings);
+  const put = (x: number, z: number, yaw: number, type: number) => {
+    if (inBuilding(x, z)) return;
+    out.push(x, sampleHeight(g, x, z), z, yaw, type);
+  };
+  // Carrefours : sommets partagés par au moins deux voies principales (jusqu'aux rues tertiaires).
+  const nodes = new Map<string, Set<number>>();
+  const ekey = (x: number, z: number) => Math.round(x * 2) + ',' + Math.round(z * 2);
+  roads.forEach((r, ri) => {
+    if (r.b || r.c < ROAD_CLASS.primary || r.c > ROAD_CLASS.tertiary) return;
+    for (let k = 0; k < r.pts.length; k += 2) { const key = ekey(r.pts[k], r.pts[k + 1]); (nodes.get(key) ?? nodes.set(key, new Set()).get(key)!).add(ri); }
+  });
+  // Tous les carrefours (jusqu'aux rues résidentielles) : aucune voiture garée à moins de 13 m.
+  const allNodes = new Map<string, number>();
+  const jcell = new Map<string, number[]>();
+  roads.forEach((r) => {
+    if (r.b || r.c > ROAD_CLASS.service) return;
+    for (let k = 0; k < r.pts.length; k += 2) { const key = ekey(r.pts[k], r.pts[k + 1]); allNodes.set(key, (allNodes.get(key) ?? 0) + 1); }
+  });
+  roads.forEach((r) => {
+    if (r.b || r.c > ROAD_CLASS.service) return;
+    for (let k = 0; k < r.pts.length; k += 2) {
+      if ((allNodes.get(ekey(r.pts[k], r.pts[k + 1])) ?? 0) < 2) continue;
+      const ck = Math.floor(r.pts[k] / 20) + ',' + Math.floor(r.pts[k + 1] / 20);
+      (jcell.get(ck) ?? jcell.set(ck, []).get(ck)!).push(r.pts[k], r.pts[k + 1]);
+    }
+  });
+  const junctionNear = (x: number, z: number) => {
+    const cx = Math.floor(x / 20), cz = Math.floor(z / 20);
+    for (let dx = -1; dx <= 1; dx++) for (let dz = -1; dz <= 1; dz++) {
+      const l = jcell.get(cx + dx + ',' + (cz + dz));
+      if (l) for (let k = 0; k < l.length; k += 2) if (Math.hypot(l[k] - x, l[k + 1] - z) < 13) return true;
+    }
+    return false;
+  };
+  roads.forEach((r, ri) => {
+    if (r.b || r.c < ROAD_CLASS.primary || r.c > ROAD_CLASS.residential) return;
+    const p = r.pts;
+    const off = r.w / 2 + 0.55; // en bord de trottoir, côté chaussée
+    const lampStep = r.c <= ROAD_CLASS.secondary ? 24 : 30;
+    const rnd = (k: number) => hash01(ri * 7919 + k * 104729);
+    const bollards = r.c >= ROAD_CLASS.tertiary && rnd(1) < 0.45;
+    let dist = rnd(2) * lampStep, next = dist, nextBench = 18 + rnd(3) * 30, nextBol = 3;
+    for (let k = 2; k < p.length; k += 2) {
+      const ax = p[k - 2], az = p[k - 1], bx = p[k], bz = p[k + 1];
+      const len = Math.hypot(bx - ax, bz - az);
+      if (len < 0.01) continue;
+      const tx = (bx - ax) / len, tz = (bz - az) / len, nx = -tz, nz = tx;
+      const yaw = Math.atan2(tx, tz);
+      while (next <= dist + len) {
+        const t = next - dist, x = ax + tx * t, z = az + tz * t;
+        const side = Math.floor(next / lampStep) % 2 ? 1 : -1;
+        put(x + nx * off * side, z + nz * off * side, yaw + (side > 0 ? Math.PI / 2 : -Math.PI / 2), PROP.lamp);
+        next += lampStep;
+      }
+      while (nextBench <= dist + len) {
+        const t = nextBench - dist, x = ax + tx * t, z = az + tz * t, o = r.w / 2 + SIDEWALK - 0.6;
+        const side = rnd(nextBench) < 0.5 ? 1 : -1;
+        if (r.c <= ROAD_CLASS.tertiary) put(x + nx * o * side, z + nz * o * side, yaw + (side > 0 ? Math.PI / 2 : -Math.PI / 2), PROP.bench);
+        nextBench += 45 + rnd(nextBench + 1) * 40;
+      }
+      if (bollards) {
+        while (nextBol <= dist + len) {
+          const t = nextBol - dist, x = ax + tx * t, z = az + tz * t, o = r.w / 2 + 0.3;
+          put(x + nx * o, z + nz * o, yaw, PROP.bollard);
+          put(x - nx * o, z - nz * o, yaw, PROP.bollard);
+          // Rangées de potelets (≈ 12 m) séparées par des trouées (entrées d'immeubles, passages).
+          nextBol += Math.floor(nextBol / 12) % 3 === 2 ? 24 : 1.7;
+        }
+      } else nextBol = dist + len;
+      dist += len;
+    }
+    // Voitures garées le long du trottoir (rues secondaires à résidentielles), loin des carrefours.
+    if (r.c >= ROAD_CLASS.secondary && (r.w >= 5.5 || r.o)) {
+      const both = r.w >= 8;
+      const off2 = r.w / 2 - 1.0;
+      let d0 = 0;
+      for (let k = 2; k < p.length; k += 2) {
+        const ax = p[k - 2], az = p[k - 1], bx = p[k], bz = p[k + 1];
+        const len = Math.hypot(bx - ax, bz - az);
+        if (len < 14) { d0 += len; continue; }
+        const tx = (bx - ax) / len, tz = (bz - az) / len, nx = -tz, nz = tx;
+        const yaw = Math.atan2(tx, tz);
+        for (let t = 9; t < len - 9; t += 5.6) {
+          for (const side of both ? [1, -1] : [-1]) {
+            if (rnd(Math.floor((d0 + t) * 3) + side * 7) < 0.32) continue;
+            const x = ax + tx * t + nx * off2 * side, z = az + tz * t + nz * off2 * side;
+            if (junctionNear(x, z)) continue;
+            const before = out.length;
+            put(x, z, yaw + (side > 0 ? Math.PI : 0) + (rnd(k + t) - 0.5) * 0.05, PROP.car);
+            if (collider && out.length > before) {
+              const y = out[out.length - 4];
+              const c = Math.cos(yaw), sn = Math.sin(yaw);
+              const corner = (u: number, v: number, h: number) => [x + c * u + sn * v, y + h, z - sn * u + c * v];
+              const hx = 0.86, hz = 2.1, h0 = 0.25, h1 = 1.35;
+              const pts4 = [[-hx, -hz], [hx, -hz], [hx, hz], [-hx, hz]];
+              for (let e = 0; e < 4; e++) {
+                const [u0, v0] = pts4[e], [u1, v1] = pts4[(e + 1) % 4];
+                collider.quad(corner(u0, v0, h0), corner(u1, v1, h0), corner(u1, v1, h1), corner(u0, v0, h1));
+              }
+              collider.quad(corner(-hx, -hz, h1), corner(hx, -hz, h1), corner(hx, hz, h1), corner(-hx, hz, h1));
+            }
+          }
+        }
+        d0 += len;
+      }
+    }
+
+    // Feux tricolores aux carrefours des grands axes, à droite avant la ligne d'arrêt (chaque approche).
+    if (r.c <= ROAD_CLASS.secondary) {
+      const n = p.length / 2;
+      for (let k = 0; k < n; k++) {
+        if ((nodes.get(ekey(p[k * 2], p[k * 2 + 1]))?.size ?? 0) < 2) continue;
+        for (const kk of [k - 1, k + 1]) {
+          if (kk < 0 || kk >= n || (r.o && kk > k)) continue;
+          const ex = p[k * 2], ez = p[k * 2 + 1];
+          let dx = ex - p[kk * 2], dz = ez - p[kk * 2 + 1];
+          const l = Math.hypot(dx, dz);
+          if (l < 10) continue;
+          dx /= l; dz /= l;
+          const a = 9, b = r.w / 2 + 0.6;
+          put(ex - dx * a - dz * b, ez - dz * a + dx * b, Math.atan2(-dx, -dz), PROP.signal);
+        }
+      }
+    }
+  });
+  return new Float32Array(out);
 }

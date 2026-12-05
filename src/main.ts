@@ -7,13 +7,19 @@ import { Input } from './game/input.ts';
 import { ChaseCamera } from './game/camera.ts';
 import { EngineAudio } from './game/engineAudio.ts';
 import { Minimap } from './ui/minimap.ts';
+import { BigMap } from './ui/bigmap.ts';
 import { nightFactor } from './render/materials.ts';
+import { PhotoMesh } from './photomesh/photomesh.ts';
+import { createBlobShadow } from './game/blobShadow.ts';
+import { loadTextures } from './render/textures.ts';
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 
 /** Point de départ : quai de Saône, côté Presqu'île (le point de route le plus proche est utilisé). */
 const START = { x: -350, z: -120 };
 const FIXED_DT = 1 / 60;
+/** Attente maximale du photomaillage au démarrage (s) avant de laisser jouer quand même. */
+const PHOTO_WAIT = 30;
 
 async function main() {
   const canvas = $<HTMLCanvasElement>('view');
@@ -39,23 +45,58 @@ async function main() {
   }
   const savedQuality = (() => { try { return localStorage.getItem('quality') as Quality | null; } catch { return null; } })();
   if (savedQuality && savedQuality !== r.quality) r.setQuality(savedQuality);
-  r.setHour(Number(new URLSearchParams(location.search).get("h")) || 15);
+  r.setHour(Number(new URLSearchParams(location.search).get("h")) || 17.5);
 
-  const tiles = new TileManager(world, RAPIER, r.renderer.getMaxAnisotropy?.() ?? 8);
+  const anisotropy = r.renderer.getMaxAnisotropy?.() ?? 8;
+  setLoading('Chargement des matériaux…', 0.12);
+  await loadTextures(Math.min(anisotropy, 8));
+  const tiles = new TileManager(world, RAPIER, anisotropy);
   r.scene.add(tiles.root);
+
+  // Photomaillage 3D Grand Lyon : activé par défaut (désactivable avec P ou ?photo=0).
+  const photo = new PhotoMesh(Math.min(anisotropy, 8));
+  photo.quality = r.quality;
+  r.scene.add(photo.group);
+  const blob = createBlobShadow();
+  r.scene.add(blob);
+  const params = new URLSearchParams(location.search);
+  // Ville reconstruite par défaut (style homogène) ; le photomaillage reste disponible avec P.
+  const savedPhoto = (() => { try { return localStorage.getItem('photo-v2'); } catch { return null; } })();
+  let photoOn = params.get('photo') === '1' || (params.get('photo') !== '0' && savedPhoto === '1');
+  const setPhoto = (on: boolean) => {
+    photoOn = on;
+    photo.enabled = on;
+    tiles.setPhotoMode(on);
+    r.setPhotoMode(on);
+    blob.visible = on;
+    cam.restPitch = on ? 0.32 : 0.22;
+  };
 
   const input = new Input();
   const car = new Car(world, RAPIER, r.scene);
+  const carEnv = (t: THREE.Texture) => car.visual.setEnv?.(t, 0.12 + 0.9 * Math.max(0, Math.min(1, r.sunDir.y * 4 + 0.3)));
+  r.envListeners.push(carEnv);
+  void car.loadModel('/models/car.glb', r.scene).then(() => { if (r.scene.environment) carEnv(r.scene.environment); });
   car.place(START.x, 200, START.z, 0);
   car.setFrozen(true);
   const cam = new ChaseCamera(r.camera, canvas, world, RAPIER);
+  cam.occluder = (o, d, len) => (photoOn ? photo.raycast(o, d, len) : null);
+  setPhoto(photoOn);
+  if (photoOn) {
+    photo.init().then((ok) => { if (!ok) { setPhoto(false); toast('Ville photoréaliste indisponible : rendu procédural'); } });
+  }
   const audio = new EngineAudio();
   const minimap = new Minimap($<HTMLCanvasElement>('minimap'));
   tiles.onTileChange = () => minimap.sync([...tiles.tiles.values()]);
+  const bigmap = new BigMap(document.body);
+  $('minimap').addEventListener('click', () => { if (started) bigmap.toggle(true); });
 
   // ----- Chargement initial -------------------------------------------------
   let spawned = false;
   let started = false;
+  let photoWait = 0;
+  let calibrated = false;
+  let calibTimer = 0;
   const startBtn = $<HTMLButtonElement>('start');
   const loading = $('loading');
   const hud = $('hud');
@@ -113,10 +154,27 @@ async function main() {
       // On attend la tuile de départ et ses voisines immédiates.
       if (ready >= Math.min(total, 5) && tiles.isNearReady(START.x, START.z) && spawn(START)) {
         spawned = true;
+      }
+    } else if (startBtn.hidden && !started) {
+      // Ville photoréaliste : on attend que la vue de départ soit chargée au niveau de détail visé.
+      photoWait += dt;
+      const waiting = photoOn && !photo.failed && !photo.settled && photoWait < PHOTO_WAIT;
+      if (waiting) {
+        const st = photo.stats();
+        setLoading(`Chargement de la ville photoréaliste… ${st.loaded} tuiles · ${st.mb.toFixed(0)} Mo`, Math.min(0.98, 0.5 + photoWait / PHOTO_WAIT / 2));
+      } else {
         setLoading('Prêt', 1);
         startBtn.hidden = false;
         startBtn.focus();
       }
+    }
+
+    // Recalage vertical du photomaillage sur les chaussées (géoïde, écarts locaux).
+    calibTimer -= dt;
+    if (photoOn && spawned && photo.settled && calibTimer <= 0) {
+      const d = photo.calibrate(tiles.roadSamples(pos.x, pos.z, 150, 24), calibrated ? 0.5 : 1);
+      if (d !== null) calibrated = true;
+      calibTimer = calibrated ? 4 : 0.5;
     }
 
     // Commandes.
@@ -127,16 +185,28 @@ async function main() {
     if (input.hit('KeyG')) {
       const q = qualities[(qualities.indexOf(r.quality) + 1) % qualities.length];
       r.setQuality(q);
+      photo.quality = q;
       try { localStorage.setItem('quality', q); } catch { /* stockage indisponible */ }
       toast(`Qualité ${qualityLabel[q]}`);
     }
+    if (input.hit('KeyP')) {
+      if (photo.failed) toast('Ville photoréaliste indisponible');
+      else {
+        setPhoto(!photoOn);
+        if (photoOn) void photo.init();
+        try { localStorage.setItem('photo-v2', photoOn ? '1' : '0'); } catch { /* stockage indisponible */ }
+        toast(photoOn ? 'Ville photoréaliste' : 'Ville procédurale');
+      }
+    }
     if (input.hit('KeyM')) { audio.toggleMute(); toast(audio.muted ? 'Son coupé' : 'Son activé'); }
     if (input.hit('KeyH')) { const h = $('help'); h.hidden = !h.hidden; }
+    if (input.hit('Tab') && started) bigmap.toggle();
+    if (input.hit('Escape') && bigmap.open) bigmap.toggle(false);
     input.endFrame();
 
     // Physique à pas fixe ; on gèle tant que le sol n'est pas chargé sous la voiture.
     const groundReady = tiles.isNearReady(pos.x, pos.z);
-    if (started && groundReady) {
+    if (started && groundReady && !bigmap.open) {
       acc += dt;
       let steps = 0;
       while (acc >= FIXED_DT && steps < 4) {
@@ -158,6 +228,14 @@ async function main() {
     const q = car.quaternion;
     cam.update(dt, p, q, car.speed, car.body);
     r.updateSun(p);
+    photo.setTint(r.photoTint);
+    photo.update(r.camera, canvas.clientHeight || innerHeight);
+    if (blob.visible) {
+      const hit = world.castRay(new RAPIER.Ray({ x: p.x, y: p.y + 0.5, z: p.z }, { x: 0, y: -1, z: 0 }), 4, true, undefined, undefined, undefined, car.body);
+      blob.position.set(p.x, hit ? p.y + 0.5 - hit.timeOfImpact + 0.03 : p.y - 0.6, p.z);
+      const bf = new THREE.Vector3(0, 0, 1).applyQuaternion(q);
+      blob.rotation.y = Math.atan2(bf.x, bf.z);
+    }
     audio.update(car.rpm, input.throttle);
 
     r.render();
@@ -167,15 +245,21 @@ async function main() {
       speedEl.textContent = String(Math.round(Math.abs(car.speed) * 3.6));
       const fwd = new THREE.Vector3(0, 0, 1).applyQuaternion(q);
       minimap.draw(p.x, p.z, Math.atan2(fwd.x, fwd.z));
+      bigmap.setPlayer(p.x, p.z, Math.atan2(fwd.x, fwd.z));
+      if (bigmap.updateRoute(dt)) toast('Destination atteinte');
+      minimap.route = bigmap.route;
+      minimap.waypoint = bigmap.waypoint;
+      bigmap.draw();
       const st = tiles.stats();
       infoEl.textContent = `${Math.round(fps)} i/s · ${r.backendName}\n` +
         `tuiles ${st.tiles} (+${st.pending + st.queued}) · ${(st.tris / 1e6).toFixed(2)} M tri\n` +
-        `qualité ${qualityLabel[r.quality]} · ${Math.floor(r.hour)} h`;
+        `qualité ${qualityLabel[r.quality]} · ${Math.floor(r.hour)} h` +
+        (photoOn ? `\nphoto ${photo.stats().shown}/${photo.stats().loaded} · ${photo.stats().mb.toFixed(0)} Mo` : '');
     }
   });
 
   // Accès debug depuis la console.
-  (window as unknown as Record<string, unknown>).__game = { r, tiles, car, world, cam };
+  (window as unknown as Record<string, unknown>).__game = { r, tiles, car, world, cam, photo, input, get started() { return started; } };
 }
 
 main().catch((err) => {

@@ -21,9 +21,13 @@ export interface BuiltTile {
   rails: GeomArrays | null;
   /** Arbres : [x, y, z, échelle] × n. */
   trees: Float32Array;
+  /** Mobilier urbain (proche uniquement) : [x, y, z, cap, type] × n. */
+  props: Float32Array;
   /** Collisions (proche uniquement) : un seul maillage statique fusionné. */
   collider: { position: Float32Array; index: Uint32Array } | null;
   ortho: ImageBitmap | null;
+  /** Proche : masque du fleuve 512×512 (255 = eau), pour découper le sol au contour exact des quais. */
+  waterMask: Uint8Array | null;
   /** Minicarte : polylignes de routes et polygones (coordonnées locales). */
   map: { roads: { pts: Float32Array; w: number; c: number }[]; water: Float32Array[]; buildings: Float32Array[] };
   /** Points de route carrossables pour (ré)apparaître : [x, y, z, cap] × n. */

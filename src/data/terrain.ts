@@ -75,7 +75,9 @@ export function fetchPointHeight(x: number, z: number): Promise<number> {
   const key = `${Math.round(x)}_${Math.round(z)}`;
   let p = pointCache.get(key);
   if (!p) {
-    p = fetchHeights({ minX: x - 4, minZ: z - 4, maxX: x + 4, maxZ: z + 4 }, 3).then((g) => g.h[4]);
+    // Culée de pont : le point OSM tombe souvent au bord du quai, où le relief plonge vers le lit du fleuve.
+    // On retient le point le plus haut à ±10 m (niveau du quai et de la chaussée qui prolonge le pont).
+    p = fetchHeights({ minX: x - 10, minZ: z - 10, maxX: x + 10, maxZ: z + 10 }, 5).then((g) => Math.max(...g.h));
     pointCache.set(key, p);
   }
   return p;

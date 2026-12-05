@@ -1,7 +1,8 @@
 # Lyon, monde ouvert
 
 Jeu de conduite 3D en monde ouvert dans le navigateur, dont la ville est générée à partir de données ouvertes :
-rues, bâtiments, arbres et cours d'eau d'OpenStreetMap, relief RGE ALTI et orthophotos de l'IGN.
+rues, bâtiments, arbres et cours d'eau d'OpenStreetMap, relief RGE ALTI et orthophotos de l'IGN,
+et, pour le rendu photoréaliste, le photomaillage 3D 2023 de la Métropole de Lyon.
 
 > Nom de travail : « GTA » est une marque déposée de Rockstar Games ; un nom public original sera à choisir.
 
@@ -14,8 +15,8 @@ npm run build    # vérification TypeScript + build de production dans dist/
 ```
 
 Commandes : **ZQSD / WASD / flèches** conduire, **Espace** frein à main, **R** replacer le véhicule,
-**C** caméra, **T** avancer l'heure, **G** qualité graphique, **M** son, **H** aide. Manette prise en charge.
-Paramètre d'URL `?h=14` pour choisir l'heure de départ.
+**C** caméra, **T** avancer l'heure, **G** qualité graphique, **P** ville photoréaliste / procédurale, **M** son, **H** aide. Manette prise en charge.
+Paramètres d'URL : `?h=14` pour choisir l'heure de départ, `?photo=0` pour démarrer en rendu procédural.
 
 ## Architecture
 
@@ -24,6 +25,7 @@ Paramètre d'URL `?h=14` pour choisir l'heure de départ.
 | `src/data` | Requêtes Overpass, conversion OSM → données de tuile, relief et orthophoto IGN (WMS) |
 | `src/world` | Génération des maillages dans un Web Worker, streaming des tuiles et LOD |
 | `src/render` | Renderer WebGPU (repli WebGL 2 automatique), ciel physique, ombres, matériaux procéduraux (TSL) |
+| `src/photomesh` | Streaming du photomaillage 3D Grand Lyon (3D Tiles) : index, décodage b3dm, niveaux de détail |
 | `src/game` | Véhicule (Rapier, raycast vehicle), caméra, entrées, son moteur synthétisé |
 | `src/ui` | Minicarte |
 | `scripts/bake.ts` | Précalcul des tuiles OSM dans `public/tiles/osm/` |
@@ -34,6 +36,22 @@ Paramètre d'URL `?h=14` pour choisir l'heure de départ.
 - Les façades (fenêtres, volets, vitrines, éclairage de nuit), chaussées (marquages, trottoirs, pavés) et l'eau
   sont des shaders procéduraux : aucune texture à télécharger.
 - La physique tourne en WebAssembly (Rapier) ; les collisions ne sont créées que pour les tuiles proches.
+
+## Ville photoréaliste
+
+Par défaut, la ville affichée est le [photomaillage 3D de la Métropole de Lyon](https://www.data.gouv.fr/datasets/photomaillage-3d-de-la-metropole-de-lyon)
+(prises de vues aériennes de l'été 2023, pixel de 5,5 cm, toute la Métropole), streamé en direct au format 3D Tiles depuis
+data.grandlyon.com : vrais bâtiments, ponts, quais, toits, marquages au sol et végétation.
+
+- `src/photomesh/photomesh.ts` choisit les tuiles par erreur écran (grossier au loin, fin près de la caméra), garde le parent
+  affiché tant que ses enfants ne sont pas tous prêts (aucun trou) et borne la mémoire avec un cache LRU.
+- Les tuiles (glTF 1.0 dans des b3dm, que le chargeur glTF de Three.js ne lit pas) sont décodées dans un Web Worker et
+  reprojetées dans le repère du jeu ; la hauteur (ellipsoïdale, ≈ NGF + 50 m) est recalée en continu sur les routes.
+- Physique et minicarte restent alimentées par OSM et l'IGN (collisions invisibles sous le maillage).
+- L'index compact de la pyramide (`public/photomesh/index.json`) est régénéré par le workflow « Photomaillage »
+  (`npm run photomesh-index`), qui produit aussi des captures d'écran de contrôle.
+- Limites : les façades vues de très près restent un peu « fondues » (photogrammétrie aérienne) et l'éclairage est
+  celui des photos (après-midi d'été) ; il est teinté selon l'heure. **P** rebascule sur le rendu procédural.
 
 ## Données
 
@@ -52,5 +70,12 @@ sont servies en priorité par le site.
 
 - © contributeurs OpenStreetMap, sous licence ODbL — https://www.openstreetmap.org/copyright
 - Relief (RGE ALTI) et orthophotos (BD ORTHO) © IGN, Licence Ouverte Etalab 2.0 — https://geoservices.ign.fr/
+- Photomaillage 3D 2023 © Métropole de Lyon, Licence Ouverte 2.0 — https://data.grandlyon.com
 - Bibliothèques : Three.js (MIT), Rapier (Apache-2.0).
-- Aucun asset propriétaire : véhicule, arbres et matériaux sont générés procéduralement.
+- Aucun asset propriétaire : véhicule, arbres et matériaux du rendu procédural sont générés procéduralement.
+
+## Crédits des assets
+
+- Voiture : « Car Concept », Eric Chadwick / Darmstadt Graphics Group GmbH (2024), CC BY 4.0 — d'après un modèle du domaine public de Unity Fan ; source : KhronosGroup/glTF-Sample-Assets. Logos retirés, textures recompressées (`public/models/car.glb`).
+- Textures de matériaux : ambientCG (CC0).
+- Données : © contributeurs OpenStreetMap (ODbL), IGN (Licence Ouverte Etalab), Métropole de Lyon (Licence Ouverte).
