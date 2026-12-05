@@ -5,8 +5,9 @@
  * (accélération) et « hors charge » (lâcher de pédale, frein moteur), chacun à plusieurs régimes.
  * On fond les deux boucles qui encadrent le régime, et les deux jeux selon la charge ; coupure brève
  * de charge aux passages de rapports. Ambiance de ville enregistrée.
- * Roulement, vent, crissement des pneus et chocs sont synthétisés à partir de bruit filtré
- * (aucun enregistrement libre satisfaisant trouvé), sauf si le manifeste fournit des fichiers.
+ * Chocs : enregistrements de coups sur du métal et de verre brisé, joués plus graves pour l'échelle
+ * d'une caisse, sur un impact sourd synthétisé. Vent et roulement (pavés) enregistrés si le manifeste
+ * les fournit. Le crissement des pneus reste synthétisé (aucun enregistrement libre trouvé sur Commons).
  */
 
 interface EngineSample { file: string; rpm: number }
@@ -16,7 +17,11 @@ interface Manifest {
   engine?: EngineSample[]; // ancien format : un seul jeu
   tyres?: string;
   wind?: string;
+  roll?: string;
   city?: string;
+  /** Sons ponctuels de choc (tôle) et de bris de verre, tirés au hasard. */
+  impact?: string[];
+  glass?: string[];
 }
 
 /** Volume général prudent ; un compresseur évite tout pic. */
@@ -66,6 +71,9 @@ export class EngineAudio {
   private tyres: Layer | null = null;
   private wind: Layer | null = null;
   private city: Layer | null = null;
+  private roll: Layer | null = null;
+  private hits: AudioBuffer[] = [];
+  private glass: AudioBuffer[] = [];
   private squeal: { gain: GainNode; bands: BiquadFilterNode[] } | null = null;
   private rush: { gain: GainNode; band: BiquadFilterNode } | null = null;
   private rumble: { gain: GainNode; band: BiquadFilterNode } | null = null;
@@ -200,7 +208,11 @@ export class EngineAudio {
     const onSet = m.engineOn ?? m.engine ?? [];
     await Promise.all([this.fill(this.on, onSet), this.fill(this.off, m.engineOff ?? onSet)]);
     const opt = async (f?: string) => (f ? this.loop(await this.buffer(f), this.master) : null);
-    [this.tyres, this.wind, this.city] = await Promise.all([opt(m.tyres), opt(m.wind), opt(m.city)]);
+    [this.tyres, this.wind, this.roll, this.city] = await Promise.all([opt(m.tyres), opt(m.wind), opt(m.roll), opt(m.city)]);
+    // Les chocs sont facultatifs : un fichier manquant ne doit pas couper tout le son.
+    const shots = (files: string[] = []) => Promise.all(files.map((f) => this.buffer(f).catch(() => null)))
+      .then((b) => b.filter((x): x is AudioBuffer => !!x));
+    [this.hits, this.glass] = await Promise.all([shots(m.impact), shots(m.glass)]);
     this.ready = true;
   }
 
@@ -251,8 +263,12 @@ export class EngineAudio {
       this.rush.band.frequency.setTargetAtTime(250 + v * 1300, t, 0.3);
     }
     // Roulement des pneus sur la chaussée : grondement grave proportionnel à la vitesse.
-    this.rumble?.gain.gain.setTargetAtTime(Math.min(1, sp / 25) * 0.5, t, 0.2);
+    this.rumble?.gain.gain.setTargetAtTime(Math.min(1, sp / 25) * (this.roll ? 0.25 : 0.5), t, 0.2);
     this.rumble?.band.frequency.setTargetAtTime(90 + v * 140, t, 0.3);
+    if (this.roll) {
+      this.roll.gain.gain.setTargetAtTime(Math.min(1, sp / 20) * 0.35, t, 0.2);
+      this.roll.src.playbackRate.setTargetAtTime(0.7 + v * 0.6, t, 0.3);
+    }
     if (this.tyres) {
       const g = s.slip * Math.min(1, sp / 6);
       this.tyres.gain.gain.setTargetAtTime(g * 0.5, t, 0.05);
@@ -279,13 +295,34 @@ export class EngineAudio {
     if (!this.muted) this.impact(Math.min(1, (acc - 40) / 140));
   }
 
-  /** Bruit de choc synthétique : impact sourd, froissement de tôle et résonances métalliques. */
+  /** Joue un son ponctuel enregistré, transposé (rate < 1 : plus grave, plus « lourd »). */
+  private shot(buf: AudioBuffer, gain: number, rate: number, dest: AudioNode) {
+    const ctx = this.ctx!;
+    const src = ctx.createBufferSource();
+    src.buffer = buf;
+    src.playbackRate.value = rate;
+    const g = ctx.createGain();
+    g.gain.value = gain;
+    src.connect(g).connect(dest);
+    src.start();
+  }
+
+  /** Choc : tôle et verre enregistrés si disponibles, sinon bruit filtré ; impact sourd synthétisé dessous. */
   private impact(strength: number) {
     const ctx = this.ctx!;
     const t = ctx.currentTime;
     const out = ctx.createGain();
     out.gain.value = 0.25 + strength * 0.55;
     out.connect(this.master);
+    const pick = (a: AudioBuffer[]) => a[Math.floor(Math.random() * a.length)];
+    if (this.hits.length) {
+      // Coups sur du métal joués 1,5 à 2 fois plus graves : échelle d'une caisse de voiture.
+      this.shot(pick(this.hits), 0.9, 0.5 + Math.random() * 0.15, out);
+      if (strength > 0.35) this.shot(pick(this.hits), 0.6, 0.62 + Math.random() * 0.15, out);
+      if (strength > 0.6 && this.glass.length) this.shot(pick(this.glass), 0.35 * strength, 0.9 + Math.random() * 0.15, out);
+      this.thump(out, t);
+      return;
+    }
     const burst = (type: BiquadFilterType, f: number, q: number, level: number, decay: number) => {
       const src = ctx.createBufferSource();
       src.buffer = this.noise;
@@ -304,6 +341,12 @@ export class EngineAudio {
     burst('lowpass', 260, 0.8, 1.6, 0.35); // masse de la caisse
     burst('bandpass', 2300, 1.2, 0.5 * strength + 0.15, 0.12); // tôle froissée
     for (const f of [430, 1170, 2650]) burst('bandpass', f * (0.9 + Math.random() * 0.2), 35, 2.2, 0.45); // résonances
+    this.thump(out, t);
+  }
+
+  /** Impact sourd : masse de la caisse. */
+  private thump(out: AudioNode, t: number) {
+    const ctx = this.ctx!;
     const thump = ctx.createOscillator();
     thump.frequency.setValueAtTime(70, t);
     thump.frequency.exponentialRampToValueAtTime(32, t + 0.18);
