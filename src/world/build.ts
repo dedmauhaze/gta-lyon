@@ -122,6 +122,52 @@ export function fillWet(g: HeightGrid, water: WaterBody[]): HeightGrid {
   return { ...g, h };
 }
 
+/**
+ * Berges en plateau : le MNT (une maille ≈ 8 m) fait descendre le sol en pente douce jusqu'à l'eau là où Lyon a des
+ * quais maçonnés. Les sommets secs à moins de K mailles du fleuve sont relevés au niveau du sol situé juste derrière,
+ * pour que le mur de quai tombe à la verticale. Une voie basse (bas-port, cale) garde son relief.
+ */
+export function raiseBanks(g: HeightGrid, water: WaterBody[], roads: RoadData[], K = 2): HeightGrid {
+  const n = g.n, INF = 1e9, dist = new Int32Array(n * n).fill(INF);
+  let front: number[] = [];
+  for (const w of water) for (let r = 0; r < n; r++) for (let c = 0; c < n; c++) {
+    const k = r * n + c;
+    if (dist[k] && pointInPolygon(g.minX + c * g.step, g.minZ + r * g.step, w.ring)) { dist[k] = 0; front.push(k); }
+  }
+  if (!front.length) return g;
+  for (let d = 1; d <= K + 2 && front.length; d++) {
+    const next: number[] = [];
+    for (const k of front) {
+      const r = (k / n) | 0, c = k % n;
+      for (let dr = -1; dr <= 1; dr++) for (let dc = -1; dc <= 1; dc++) {
+        const rr = r + dr, cc = c + dc;
+        if (rr < 0 || rr >= n || cc < 0 || cc >= n) continue;
+        const q = rr * n + cc;
+        if (dist[q] === INF) { dist[q] = d; next.push(q); }
+      }
+    }
+    front = next;
+  }
+  const low = roads.filter((rd) => !rd.b);
+  const h = g.h.slice();
+  for (let r = 0; r < n; r++) for (let c = 0; c < n; c++) {
+    const k = r * n + c, d = dist[k];
+    if (d < 1 || d > K) continue;
+    let ref = -Infinity;
+    for (let dr = -K - 1; dr <= K + 1; dr++) for (let dc = -K - 1; dc <= K + 1; dc++) {
+      const rr = r + dr, cc = c + dc;
+      if (rr < 0 || rr >= n || cc < 0 || cc >= n) continue;
+      const q = rr * n + cc;
+      if (dist[q] > K && dist[q] <= K + 2) ref = Math.max(ref, g.h[q]);
+    }
+    if (ref <= h[k] || ref - h[k] > 9) continue;
+    const x = g.minX + c * g.step, z = g.minZ + r * g.step;
+    if (ref - h[k] > 1.5 && low.some((rd) => distToPolyline(x, z, rd.pts) < rd.w / 2 + 1.5)) continue;
+    h[k] = ref;
+  }
+  return { ...g, h };
+}
+
 /** Masque du fleuve (M×M, 255 = eau) par balayage de lignes, aligné sur les UV du relief. */
 export function waterMask(water: WaterBody[], minX: number, minZ: number, size: number, M: number): Uint8Array {
   const out = new Uint8Array(M * M);

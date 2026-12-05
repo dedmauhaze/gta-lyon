@@ -4,7 +4,7 @@ import { loadTileData } from '../data/source.ts';
 import { fetchHeights, fetchPointHeight, orthoUrl } from '../data/terrain.ts';
 import { ROAD_CLASS } from '../data/types.ts';
 import {
-  buildBuildings, buildProps, buildRails, carveRoads, buildRoads, buildTerrain, buildTrees, buildWater, carveWater, ColliderAcc, computeWater, waterTester, fillWet, waterMask,
+  buildBuildings, buildProps, buildRails, carveRoads, buildRoads, buildTerrain, buildTrees, buildWater, carveWater, ColliderAcc, computeWater, waterTester, fillWet, raiseBanks, waterMask,
   type BridgeEnds,
 } from './build.ts';
 import type { BuiltTile, GeomArrays } from './buildTypes.ts';
@@ -44,7 +44,8 @@ async function build(i: number, j: number, lod: 'near' | 'far'): Promise<BuiltTi
   const water = computeWater(data, grid);
   carveWater(grid, water);
   const near = lod === 'near';
-  const ground = near ? carveRoads(grid, data.roads) : grid;
+  const carved = near ? carveRoads(grid, data.roads) : grid;
+  const ground = near && water.length ? raiseBanks(carved, water, data.roads) : carved;
   // Proche : sol d'affichage plat jusqu'au quai (découpé par le masque du fleuve), collisions sur le relief creusé.
   const quayed = near && water.length > 0;
   const vis = quayed ? fillWet(ground, water) : ground;
