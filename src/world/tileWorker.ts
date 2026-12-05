@@ -58,6 +58,7 @@ async function build(i: number, j: number, lod: 'near' | 'far'): Promise<BuiltTi
   let roads: GeomArrays | null = null;
   let rails: GeomArrays | null = null;
   let spawns: number[] = [];
+  let traffic: BuiltTile['traffic'] = null;
   if (near) {
     // Tabliers de ponts : altitude des extrémités de la voie complète.
     const bridgeEnds: BridgeEnds = {};
@@ -70,6 +71,7 @@ async function build(i: number, j: number, lod: 'near' | 'far'): Promise<BuiltTi
       quayed ? { water, vis, size: b.maxX - b.minX } : undefined);
     roads = built.geom;
     spawns = built.spawns;
+    traffic = { roads: built.traffic, zebras: new Float32Array(built.zebras) };
     rails = buildRails(data.trams, grid);
   }
 
@@ -93,6 +95,7 @@ async function build(i: number, j: number, lod: 'near' | 'far'): Promise<BuiltTi
     waterMask: mask,
     map,
     spawns: new Float32Array(spawns),
+    traffic,
   };
 }
 
@@ -107,6 +110,10 @@ function transferables(t: BuiltTile): Transferable[] {
   if (t.ortho) out.push(t.ortho);
   if (t.waterMask) out.push(t.waterMask.buffer as ArrayBuffer);
   out.push(t.trees.buffer, t.props.buffer, t.spawns.buffer);
+  if (t.traffic) {
+    out.push(t.traffic.zebras.buffer);
+    for (const r of t.traffic.roads) out.push(r.pts.buffer, r.ys.buffer);
+  }
   return out;
 }
 

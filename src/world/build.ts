@@ -487,6 +487,9 @@ function densify(pts: number[], maxLen: number): number[] {
   return out;
 }
 
+/** Voie du réseau de circulation : axe densifié, altitude de chaussée par sommet. */
+export interface TrafficRoad { pts: Float32Array; ys: Float32Array; w: number; c: number; o: number; b: number }
+
 export interface BridgeEnds { [roadIndex: number]: [number, number] }
 
 const SIDEWALK = 2.4;
@@ -561,9 +564,11 @@ export function buildRoads(
   roads: RoadData[], g: HeightGrid, bridgeEnds: BridgeEnds, collider: ColliderAcc | null,
   inWater: (x: number, z: number) => boolean = () => false,
   quays?: { water: WaterBody[]; vis: HeightGrid; size: number },
-): { geom: GeomArrays | null; spawns: number[] } {
+): { geom: GeomArrays | null; spawns: number[]; traffic: TrafficRoad[]; zebras: number[] } {
   const geo = new Geom();
   const spawns: number[] = [];
+  const traffic: TrafficRoad[] = [];
+  const zebraOut: number[] = [];
   const white = [1, 1, 1];
 
   // Extrémités de ponts : les rues qui s'y raccordent rejoignent progressivement la hauteur du tablier
@@ -614,6 +619,13 @@ export function buildRoads(
     };
     const ground = (x: number, z: number) => deckY(x, z) ?? terrainAt(x, z);
     const classLift = (8 - road.c) * 0.004;
+    // Réseau de circulation (voitures et piétons) : axe tous les 10 m au plus, altitude de la chaussée.
+    if (road.c <= ROAD_CLASS.pedestrian) {
+      const tp = densify(road.pts, 10);
+      const ys = new Float32Array(tp.length / 2);
+      for (let k = 0; k < ys.length; k++) ys[k] = ground(tp[k * 2], tp[k * 2 + 1]) + ASPHALT_Y + classLift;
+      traffic.push({ pts: new Float32Array(tp), ys, w: road.w, c: road.c, o: road.o ? 1 : 0, b: road.b ? 1 : 0 });
+    }
 
     // Profil en long (hors ponts) : un sommet qui tombe dans le polygone du fleuve (bord de quai, culée)
     // reprend la hauteur interpolée entre ses voisins à sec — sinon la chaussée plonge sous l'eau et laisse
@@ -851,6 +863,8 @@ export function buildRoads(
             return [ex, edgeY(P.k, ex, ez) + lift, ez];
           };
           const aL = corner(A, 1), aR = corner(A, -1), bL = corner(B, 1), bR = corner(B, -1);
+          const C = at(sc), tl = Math.hypot(C.nx, C.nz) || 1;
+          zebraOut.push(C.x, C.z, C.nz / tl, -C.nx / tl, road.w / 2);
           const i0 = geo.vert(aL[0], aL[1], aL[2], 0, 1, 0, 0, 0, white, zinfo);
           const i1 = geo.vert(bL[0], bL[1], bL[2], 0, 1, 0, 0, 3, white, zinfo);
           const i2 = geo.vert(bR[0], bR[1], bR[2], 0, 1, 0, 1, 3, white, zinfo);
@@ -870,7 +884,7 @@ export function buildRoads(
     }
   });
   if (quays) buildQuays(geo, roads, quays.water, quays.vis, quays.size, inWater, collider);
-  return { geom: geo.toArrays(), spawns };
+  return { geom: geo.toArrays(), spawns, traffic, zebras: zebraOut };
 }
 
 /** Face plane orientée vers `dir` (x, z). */
