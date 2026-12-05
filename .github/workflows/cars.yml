@@ -1,0 +1,44 @@
+name: Voitures PNJ (Sketchfab)
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: search (candidats) ou fetch (téléchargement + conversion)
+        default: search
+        required: true
+      uids:
+        description: UID Sketchfab séparés par des espaces (mode fetch)
+        default: ''
+
+permissions:
+  contents: write
+
+jobs:
+  cars:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Recherche de candidats
+        if: inputs.mode == 'search'
+        run: python scripts/sketchfab.py search /tmp/candidates
+      - uses: actions/upload-artifact@v4
+        if: inputs.mode == 'search'
+        with:
+          name: candidates
+          path: /tmp/candidates
+      - name: Téléchargement
+        if: inputs.mode == 'fetch'
+        env:
+          SKETCHFAB_TOKEN: ${{ secrets.SKETCHFAB_TOKEN }}
+        run: python scripts/sketchfab.py fetch /tmp/sf ${{ inputs.uids }}
+      - uses: actions/upload-artifact@v4
+        if: inputs.mode == 'fetch'
+        with:
+          name: sketchfab-raw
+          path: /tmp/sf
+          retention-days: 3
