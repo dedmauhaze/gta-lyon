@@ -705,7 +705,7 @@ export function buildProps(roads: RoadData[], buildings: BuildingData[], g: Heig
       while (nextBench <= dist + len) {
         const t = nextBench - dist, x = ax + tx * t, z = az + tz * t, o = r.w / 2 + SIDEWALK - 0.6;
         const side = rnd(nextBench) < 0.5 ? 1 : -1;
-        if (r.c <= ROAD_CLASS.tertiary) put(x + nx * o * side, z + nz * o * side, yaw + (side > 0 ? -Math.PI / 2 : Math.PI / 2), PROP.bench);
+        if (r.c <= ROAD_CLASS.tertiary) put(x + nx * o * side, z + nz * o * side, yaw + (side > 0 ? Math.PI / 2 : -Math.PI / 2), PROP.bench);
         nextBench += 45 + rnd(nextBench + 1) * 40;
       }
       if (bollards) {
