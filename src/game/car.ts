@@ -33,75 +33,133 @@ export function buildCarVisual(paint = 0x2a4c7a): CarVisual {
   const headMat = new THREE.MeshStandardNodeMaterial({ color: 0xe8eef5, emissive: 0xfff4e0, emissiveIntensity: 0.15, roughness: 0.1, metalness: 0.3 });
 
   const W = 1.8;
-  // Profil latéral (z = longueur, y = hauteur) avec passages de roues.
-  const s = new THREE.Shape();
-  s.moveTo(-2.18, -0.42);
-  s.lineTo(-1.34 - 0.44, -0.42);
-  s.absarc(-1.34, -0.36, 0.44, Math.PI, 0, true);
-  s.lineTo(1.36 - 0.44, -0.42);
-  s.absarc(1.36, -0.36, 0.44, Math.PI, 0, true);
-  s.lineTo(2.14, -0.42);
-  s.quadraticCurveTo(2.26, -0.4, 2.25, -0.12);
-  s.quadraticCurveTo(2.24, 0.06, 2.0, 0.13);
-  s.lineTo(0.62, 0.24);
-  s.lineTo(-1.6, 0.27);
-  s.quadraticCurveTo(-2.12, 0.27, -2.2, 0.08);
-  s.lineTo(-2.22, -0.3);
-  s.closePath();
-  const lower = new THREE.ExtrudeGeometry(s, { depth: W - 0.16, bevelEnabled: true, bevelThickness: 0.08, bevelSize: 0.06, bevelSegments: 4, curveSegments: 14 });
-  lower.rotateY(-Math.PI / 2);
-  lower.translate((W - 0.16) / 2, 0, 0);
-  const lowerMesh = new THREE.Mesh(lower, body);
+  // Carrosserie lissée par sections (loft) : profil d'une compacte moderne, passages de roues, pavillon fuyant.
+  const Z0 = -2.22, Z1 = 2.25, N = 72, M = 28;
+  const ZA = 0.62, ZB = -0.08, ZC = -1.02, ZD = -1.86; // pare-brise (bas, haut), lunette (haut, bas)
+  const smooth = (a: number, b: number, x: number) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
+  const deck = (z: number) => z > ZA ? 0.25 - 0.13 * Math.pow((z - ZA) / (Z1 - ZA), 1.6) : z < ZD ? 0.27 - 0.1 * Math.pow((ZD - z) / (ZD - Z0), 2) : 0.25 + 0.02 * smooth(ZA, ZD, z);
+  const arch = (z: number) => {
+    let y = -0.4;
+    for (const zw of [1.36, -1.34]) { const d = Math.abs(z - zw); if (d < 0.44) y = Math.max(y, -0.36 + Math.sqrt(0.44 * 0.44 - d * d)); }
+    return y;
+  };
+  const halfW = (z: number) => (W / 2) * (1 - 0.07 * Math.pow(Math.abs(z - 0.1) / 2.2, 2));
+  /** Arrondi des extrémités (0 aux bouts, 1 ailleurs). */
+  const endF = (z: number) => {
+    const r = 0.22;
+    const d = z > Z1 - r ? (z - (Z1 - r)) / r : z < Z0 + r ? (Z0 + r - z) / r : 0;
+    return Math.sqrt(Math.max(0, 1 - d * d));
+  };
+  const loft = (rings: number[][][], closed: boolean) => {
+    const pos: number[] = [], idx: number[] = [];
+    const m = rings[0].length;
+    for (const r of rings) for (const p of r) pos.push(p[0], p[1], p[2]);
+    const cols = closed ? m : m - 1;
+    for (let i = 0; i < rings.length - 1; i++) for (let j = 0; j < cols; j++) {
+      const j1 = (j + 1) % m, a = i * m + j, b = i * m + j1, c = (i + 1) * m + j1, d = (i + 1) * m + j;
+      idx.push(a, d, c, a, c, b);
+    }
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    g.setIndex(idx);
+    g.computeVertexNormals();
+    return g;
+  };
+  const bodyRings: number[][][] = [];
+  for (let i = 0; i <= N; i++) {
+    const z = Z1 - (i / N) * (Z1 - Z0);
+    const e = endF(z), top = deck(z), bot = arch(z);
+    const yc = (top + bot) / 2, h = ((top - bot) / 2) * (0.35 + 0.65 * e), w = halfW(z) * (0.25 + 0.75 * e) * (e > 0 ? 1 : 0.2);
+    const ring: number[][] = [];
+    for (let j = 0; j < M; j++) {
+      const a = (j / M) * Math.PI * 2;
+      const c = Math.cos(a), sn = Math.sin(a);
+      // superellipse : flancs presque verticaux, arêtes arrondies ; épaule légèrement saillante
+      const x = w * Math.sign(c) * Math.pow(Math.abs(c), 0.32);
+      const y = yc + h * Math.sign(sn) * Math.pow(Math.abs(sn), 0.42);
+      ring.push([x, y, z]);
+    }
+    bodyRings.push(ring);
+  }
+  const lowerMesh = new THREE.Mesh(loft(bodyRings, true), body);
   root.add(lowerMesh);
 
-  // Habitacle vitré.
-  const c = new THREE.Shape();
-  c.moveTo(0.66, 0.2);
-  c.quadraticCurveTo(0.2, 0.58, -0.05, 0.7);
-  c.lineTo(-1.05, 0.72);
-  c.quadraticCurveTo(-1.55, 0.6, -1.85, 0.24);
-  c.closePath();
-  const cw = W - 0.42;
-  const cabin = new THREE.ExtrudeGeometry(c, { depth: cw, bevelEnabled: true, bevelThickness: 0.06, bevelSize: 0.05, bevelSegments: 3, curveSegments: 10 });
-  cabin.rotateY(-Math.PI / 2);
-  cabin.translate(cw / 2, 0, 0);
-  root.add(new THREE.Mesh(cabin, glass));
-  // Pavillon peint.
-  const roof = new THREE.Mesh(new THREE.BoxGeometry(cw + 0.06, 0.05, 0.98), body);
-  roof.position.set(0, 0.765, -0.55);
-  root.add(roof);
-  // Montants.
+  // Habitacle : vitrages latéraux, pare-brise, pavillon peint, lunette arrière.
+  const roofY = (z: number) => z > ZB ? deck(ZA) + (0.74 - deck(ZA)) * smooth(ZA, ZB, z) ** 0.8
+    : z < ZC ? deck(ZD) + (0.74 - deck(ZD)) * smooth(ZD, ZC, z) ** 0.7 : 0.74 + 0.01 * Math.sin(((z - ZC) / (ZB - ZC)) * Math.PI);
+  const cabinSlice = (z: number, k: number) => {
+    const wb = halfW(z) - 0.05, wr = halfW(z) - 0.27, yb = deck(z), yr = roofY(z);
+    const pts: number[][] = [];
+    // de la ceinture gauche au pavillon, à travers le toit (bombé), puis ceinture droite
+    pts.push([wb, yb, z]);
+    for (let j = 0; j <= k; j++) {
+      const t = j / k, x = wr - 2 * wr * t;
+      pts.push([x, yr + 0.035 * (1 - (x / wr) ** 2) * smooth(0, 0.05, yr - yb), z]);
+    }
+    pts.push([-wb, yb, z]);
+    return pts;
+  };
+  const range = (a: number, b: number, n: number) => Array.from({ length: n + 1 }, (_, i) => a + ((b - a) * i) / n);
+  const zsFront = range(ZA, ZB, 10), zsRoof = range(ZB, ZC, 6), zsRear = range(ZC, ZD, 10);
+  const strip = (zs: number[], mat: THREE.Material, from: number, to: number) => {
+    const rings = zs.map((z) => cabinSlice(z, 8).slice(from, to + 1));
+    root.add(new THREE.Mesh(loft(rings, false), mat));
+  };
+  // côtés vitrés (ceinture → bord de toit) sur toute la longueur de l'habitacle
+  const allZ = [...zsFront, ...zsRoof.slice(1), ...zsRear.slice(1)];
+  strip(allZ, glass, 0, 1);
+  strip(allZ, glass, 9, 10);
+  strip(zsFront, glass, 1, 9);
+  strip(zsRoof, body, 1, 9);
+  strip(zsRear, glass, 1, 9);
+  // Montants de baie, milieu et arrière (peints) le long des arêtes du vitrage.
+  const post = (a: number[], b: number[], r: number, mat: THREE.Material = body) => {
+    const va = new THREE.Vector3(...a), vb = new THREE.Vector3(...b);
+    const len = va.distanceTo(vb);
+    const m = new THREE.Mesh(new THREE.CylinderGeometry(r, r, len, 6), mat);
+    m.position.copy(va).add(vb).multiplyScalar(0.5);
+    m.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), vb.clone().sub(va).normalize());
+    root.add(m);
+    return m;
+  };
   for (const x of [-1, 1]) {
-    const pillar = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.62, 0.08), body);
-    pillar.position.set(x * (cw / 2 + 0.03), 0.46, 0.28);
-    pillar.rotation.x = -0.82;
-    root.add(pillar);
-    const mirror = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.11, 0.08), body);
-    mirror.position.set(x * (W / 2 + 0.05), 0.3, 0.5);
+    const edge = (z: number) => { const sl = cabinSlice(z, 8); return [sl[1][0] * x, sl[1][1], z]; };
+    const belt = (z: number) => [(halfW(z) - 0.05) * x, deck(z), z];
+    // montant milieu noir mat, joint de vitrage discret
+    const bp = [belt(-0.55), edge(-0.55)];
+    post(bp[0], bp[1], 0.03, trim);
+    const mirror = new THREE.Mesh(new THREE.SphereGeometry(0.1, 10, 8), body);
+    mirror.scale.set(1, 0.65, 0.7);
+    mirror.position.set(x * (W / 2 + 0.06), 0.34, 0.5);
     root.add(mirror);
+    // jupe et bas de caisse noirs
+    const skirt = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.08, 1.7), trim);
+    skirt.position.set(x * (W / 2 - 0.02), -0.36, 0.01);
+    root.add(skirt);
   }
   // Soubassement sombre (masque les passages de roues).
   const floor = new THREE.Mesh(new THREE.BoxGeometry(1.2, 0.3, 4.1), trim);
   floor.position.y = -0.3;
   root.add(floor);
   // Pare-chocs, calandre.
-  const grille = new THREE.Mesh(new THREE.BoxGeometry(0.9, 0.16, 0.05), trim);
-  grille.position.set(0, -0.08, 2.28);
+  const grille = new THREE.Mesh(new THREE.BoxGeometry(0.8, 0.13, 0.12), trim);
+  grille.position.set(0, -0.1, 2.2);
   root.add(grille);
   for (const x of [-1, 1]) {
-    const hl = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.1, 0.05), headMat);
-    hl.position.set(x * 0.6, 0.02, 2.25);
+    const hl = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.07, 0.3), headMat);
+    hl.position.set(x * 0.55, 0.06, 2.1);
+    hl.rotation.x = 0.25;
     hl.rotation.y = x * 0.18;
     root.add(hl);
-    const tl = new THREE.Mesh(new THREE.BoxGeometry(0.45, 0.1, 0.05), brakeMat);
-    tl.position.set(x * 0.62, 0.1, -2.25);
+    const tl = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.09, 0.14), brakeMat);
+    tl.position.set(x * 0.58, 0.12, -2.1);
     root.add(tl);
   }
   const plate = new THREE.Mesh(new THREE.BoxGeometry(0.52, 0.11, 0.02), new THREE.MeshStandardNodeMaterial({ color: 0xf2f2f2, roughness: 0.4 }));
-  plate.position.set(0, -0.22, 2.31);
+  plate.position.set(0, -0.25, 2.25);
   root.add(plate);
   const plateR = plate.clone();
-  plateR.position.z = -2.3;
+  plateR.position.z = -2.18;
   root.add(plateR);
 
   // Roues.
