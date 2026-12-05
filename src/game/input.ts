@@ -11,7 +11,9 @@ export class Input {
     window.addEventListener('contextmenu', (e) => { if (!(e.target instanceof HTMLInputElement)) e.preventDefault(); });
     window.addEventListener('keydown', (e) => {
       if (e.target instanceof HTMLInputElement) return;
-      if (!this.keys.has(e.code)) this.pressed.add(e.code);
+      // Raccourcis : la lettre réellement tapée (AZERTY : M est sur la touche « ; » d'un QWERTY) ;
+      // conduite : position physique (e.code), pour que ZQSD et WASD marchent tous deux.
+      if (!this.keys.has(e.code)) this.pressed.add(/^[a-z]$/i.test(e.key) ? `Key${e.key.toUpperCase()}` : e.code.startsWith('Key') ? `Char${e.key}` : e.code);
       this.keys.add(e.code);
       if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space', 'Tab'].includes(e.code)) e.preventDefault();
     });
