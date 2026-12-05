@@ -32,6 +32,12 @@ bpy.context.view_layer.update()
 for o in list(objs):
     if o.type != 'MESH': continue
     t = tris(o)
+    w = o
+    while w.parent and not w.name.startswith('Wheel'): w = w.parent
+    if w.name.startswith('Wheel'):
+        # Roues : pneus intacts (bien ronds), jantes allégées sans perdre leur contour.
+        if 'Rim' in o.name: decimate(o, 0.15)
+        continue
     if 'Rim' in o.name: decimate(o, 0.05)
     elif o.name.startswith('Interior'): decimate(o, 0.15)
     elif t > 4000: decimate(o, 0.22)
@@ -75,8 +81,13 @@ for m in wheel_meshes:
     groups[best.name].append(m)
 for w in wheels:
     j = join(groups[w.name], w.name + 'Mesh')
-    # origine au centre de roue
-    piv = w.matrix_world.translation.copy()
+    # Origine au centre géométrique du pneu (axe de rotation exact : pas de voile quand la roue tourne).
+    xs = [ (j.matrix_world @ v.co) for v in j.data.vertices ]
+    import mathutils
+    lo = mathutils.Vector((min(p.x for p in xs), min(p.y for p in xs), min(p.z for p in xs)))
+    hi = mathutils.Vector((max(p.x for p in xs), max(p.y for p in xs), max(p.z for p in xs)))
+    piv = (lo + hi) / 2
+    print(w.name, 'pivot', tuple(round(c, 4) for c in piv), 'empty', tuple(round(c, 4) for c in w.matrix_world.translation), 'radius', round((hi.z - lo.z) / 2, 4))
     for v in j.data.vertices: v.co -= piv
     j.location = piv
 for o in list(objs):

@@ -19,6 +19,8 @@ export interface NpcCar {
   /** Tempérament : facteur sur la vitesse souhaitée. */
   temper: number;
   color: number;
+  /** Silhouette (voir VARIANTS). */
+  variant: number;
   wait: number;
   spin: number;
   body: RAPIER.RigidBody;
@@ -37,16 +39,31 @@ export const CAR_HALF_LEN = 2.15;
 const LOOK = 52;
 const IDM = { a: 1.6, b: 2.6, T: 1.25, s0: 2.2 };
 const DETAIL_RANGE = 95;
+/**
+ * Silhouettes dérivées du modèle : largeur, hauteur, longueur de caisse, échelle des roues.
+ * Coupé d'origine, citadine, berline, SUV, break.
+ */
+const VARIANTS = [
+  { sx: 1, sy: 1, sz: 1, ws: 1, p: 0.12 },
+  { sx: 0.95, sy: 1.1, sz: 0.8, ws: 0.92, p: 0.3 },
+  { sx: 1, sy: 1.1, sz: 1.06, ws: 1, p: 0.25 },
+  { sx: 1.06, sy: 1.3, sz: 1.02, ws: 1.12, p: 0.18 },
+  { sx: 1, sy: 1.16, sz: 1.13, ws: 1.02, p: 0.15 },
+];
+const pickVariant = () => { let r = Math.random(), i = 0; while (i < VARIANTS.length - 1 && (r -= VARIANTS[i].p) > 0) i++; return i; };
 
 /** Rendu instancié : modèle détaillé (proche) et voiture simplifiée (loin). */
 class CarRenderer {
   readonly group = new THREE.Group();
-  private parts: { mesh: THREE.InstancedMesh; local: THREE.Matrix4; wheel: boolean; paint: boolean }[] = [];
+  private parts: { mesh: THREE.InstancedMesh; local: THREE.Matrix4; wheel: boolean; paint: boolean; pivot: THREE.Vector3 }[] = [];
   private far: THREE.InstancedMesh;
   private ready = false;
   private tmp = new THREE.Matrix4();
   private tmp2 = new THREE.Matrix4();
   private spinM = new THREE.Matrix4();
+  private varM = new THREE.Matrix4();
+  private wheelM = new THREE.Matrix4();
+  private wt = new THREE.Vector3();
   private col = new THREE.Color();
 
   constructor(private max: number) {
@@ -83,7 +100,8 @@ class CarRenderer {
       inst.count = 0;
       if (paint) inst.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(this.max * 3).fill(1), 3);
       this.group.add(inst);
-      this.parts.push({ mesh: inst, local: scale.clone().multiply(m.matrixWorld), wheel: !!wheelNode, paint });
+      const local = scale.clone().multiply(m.matrixWorld);
+      this.parts.push({ mesh: inst, local, wheel: !!wheelNode, paint, pivot: new THREE.Vector3().setFromMatrixPosition(local) });
     });
     this.ready = true;
   }
@@ -98,17 +116,23 @@ class CarRenderer {
       m.compose(p, q, one);
       const near = this.ready && (c.x - camX) ** 2 + (c.z - camZ) ** 2 < DETAIL_RANGE * DETAIL_RANGE;
       this.col.setHex(c.color);
+      const vr = VARIANTS[c.variant];
+      this.varM.makeScale(vr.sx, vr.sy, vr.sz);
       if (near) {
-        this.spinM.makeRotationX(c.spin);
+        this.spinM.makeRotationX(c.spin / vr.ws);
         for (const part of this.parts) {
-          this.tmp2.multiplyMatrices(m, part.local);
-          if (part.wheel) this.tmp2.multiply(this.spinM);
+          if (part.wheel) {
+            // Roue : posée au sol (rayon × échelle), écartement et empattement suivent la caisse.
+            this.wt.set(part.pivot.x * vr.sx, part.pivot.y * vr.ws, part.pivot.z * vr.sz);
+            this.wheelM.makeScale(MODEL_SCALE * vr.ws, MODEL_SCALE * vr.ws, MODEL_SCALE * vr.ws).setPosition(this.wt);
+            this.tmp2.multiplyMatrices(m, this.wheelM).multiply(this.spinM);
+          } else this.tmp2.multiplyMatrices(m, this.varM).multiply(part.local);
           part.mesh.setMatrixAt(nd, this.tmp2);
           if (part.paint) part.mesh.setColorAt(nd, this.col);
         }
         nd++;
       } else {
-        this.far.setMatrixAt(nf, m);
+        this.far.setMatrixAt(nf, this.tmp2.multiplyMatrices(m, this.varM));
         this.far.setColorAt(nf, this.col);
         nf++;
       }
@@ -149,11 +173,12 @@ export class CarTraffic {
     const x = net.xs[h.a] + h.ux * t - h.uz * L, z = net.zs[h.a] + h.uz * t + h.ux * L;
     const desc = this.R.RigidBodyDesc.kinematicPositionBased().setTranslation(x, h.ya + 0.75, z);
     const body = this.world.createRigidBody(desc);
-    this.world.createCollider(this.R.ColliderDesc.cuboid(0.88, 0.62, 2.1).setTranslation(0, 0.12, 0).setFriction(0.6), body);
+    const variant = pickVariant(), vr = VARIANTS[variant];
+    this.world.createCollider(this.R.ColliderDesc.cuboid(0.88 * vr.sx, 0.62 * vr.sy, 2.1 * vr.sz).setTranslation(0, 0.12 * vr.sy, 0).setFriction(0.6), body);
     const v = SPEED_LIMIT[h.c] * 0.6;
     const car: NpcCar = {
       x, z, y: h.ya + (h.yb - h.ya) * (t / h.len), yaw: Math.atan2(h.ux, h.uz), pitch: 0, v,
-      path: [h.id], frac, temper: 0.88 + Math.random() * 0.2, color: CAR_COLORS[Math.floor(Math.random() * CAR_COLORS.length)],
+      path: [h.id], frac, temper: 0.88 + Math.random() * 0.2, color: CAR_COLORS[Math.floor(Math.random() * CAR_COLORS.length)], variant,
       wait: 0, spin: 0, body, zebra: null, zebraDist: Infinity, samples: [], dead: false, gone: false, ended: false,
     };
     this.plan(net, car);

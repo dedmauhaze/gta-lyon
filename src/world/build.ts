@@ -1030,12 +1030,42 @@ function buildingIndex(list: BuildingData[], cell = 16) {
   };
 }
 
+/** Test « point sur une chaussée carrossable » (axe à moins de demi-largeur + marge), grille de 10 m. */
+function carriagewayIndex(roads: RoadData[], cell = 10) {
+  const segs: number[] = [];
+  const map = new Map<string, number[]>();
+  for (const r of roads) {
+    if (r.c > ROAD_CLASS.service) continue;
+    for (let k = 2; k < r.pts.length; k += 2) {
+      const ax = r.pts[k - 2], az = r.pts[k - 1], bx = r.pts[k], bz = r.pts[k + 1], hw = r.w / 2;
+      const id = segs.length;
+      segs.push(ax, az, bx, bz, hw);
+      for (let cx = Math.floor((Math.min(ax, bx) - hw) / cell); cx <= Math.floor((Math.max(ax, bx) + hw) / cell); cx++)
+        for (let cz = Math.floor((Math.min(az, bz) - hw) / cell); cz <= Math.floor((Math.max(az, bz) + hw) / cell); cz++) {
+          const key = cx + ',' + cz;
+          (map.get(key) ?? map.set(key, []).get(key)!).push(id);
+        }
+    }
+  }
+  return (x: number, z: number, margin: number) => {
+    for (const id of map.get(Math.floor(x / cell) + ',' + Math.floor(z / cell)) ?? []) {
+      const ax = segs[id], az = segs[id + 1], dx = segs[id + 2] - ax, dz = segs[id + 3] - az;
+      const t = Math.max(0, Math.min(1, ((x - ax) * dx + (z - az) * dz) / (dx * dx + dz * dz || 1)));
+      if (Math.hypot(ax + dx * t - x, az + dz * t - z) < segs[id + 4] + margin) return true;
+    }
+    return false;
+  };
+}
+
 /** Instances [x, y, z, cap, type] × n. */
 export function buildProps(roads: RoadData[], buildings: BuildingData[], g: HeightGrid, collider: ColliderAcc | null = null): Float32Array {
   const out: number[] = [];
   const inBuilding = buildingIndex(buildings);
+  const onRoad = carriagewayIndex(roads);
   const put = (x: number, z: number, yaw: number, type: number) => {
     if (inBuilding(x, z)) return;
+    // Mobilier : jamais sur une chaussée (carrefours, voie voisine qui croise le trottoir…).
+    if (type !== PROP.car && onRoad(x, z, 0.1)) return;
     out.push(x, sampleHeight(g, x, z), z, yaw, type);
   };
   // Carrefours : sommets partagés par au moins deux voies principales (jusqu'aux rues tertiaires).
