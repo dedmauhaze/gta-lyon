@@ -1,11 +1,30 @@
 import * as THREE from 'three/webgpu';
 import {
   abs, attribute, cameraViewMatrix, clamp, float, floor, fract, fwidth, hash, max, min, mix, mx_noise_float,
-  normalize, normalWorld, positionWorld, smoothstep, step, time, uniform, uv, vec2, vec3, vec4, vertexColor,
+  normalize, normalWorld, positionWorld, positionLocal, cameraPosition, screenCoordinate, smoothstep, step, time, uniform, uv, vec2, vec3, vec4, vertexColor,
+  texture, cross, dot, pow, luminance, length, mrt, sin, cos,
 } from 'three/tsl';
+import { tex } from './textures.ts';
 
 /** Facteur nuit (0 = jour, 1 = nuit) partagé par les matériaux émissifs. */
 export const nightFactor = uniform(0);
+/**
+ * Mode hybride (ville photoréaliste) : les bâtiments procéduraux, aux arêtes nettes, recouvrent le photomaillage
+ * près de la caméra (ses façades y sont déformées) puis s'effacent en fondu tramé au-delà de HYBRID_RANGE.
+ */
+export const hybrid = uniform(0);
+export const HYBRID_RANGE: [number, number] = [105, 120];
+/** Seuil tramé (par pixel) entre zone proche reconstruite et photomaillage lointain. */
+function hybridReach() {
+  // Bruit à gradient entrelacé (Jimenez) : trame régulière, bien moins granuleuse qu'un bruit blanc.
+  const dither = fract(fract(floor(screenCoordinate.x).mul(0.06711056).add(floor(screenCoordinate.y).mul(0.00583715))).mul(52.9829189));
+  return mix(float(HYBRID_RANGE[0]), float(HYBRID_RANGE[1]), dither);
+}
+const camDist = () => positionWorld.xz.distance(cameraPosition.xz);
+/** Géométrie reconstruite : visible partout en mode procédural, seulement près de la caméra en mode hybride. */
+export const nearMask = () => hybrid.lessThan(0.5).or(camDist().lessThan(hybridReach()));
+/** Photomaillage : complément exact de nearMask (aucun trou, aucun recouvrement). */
+export const farMask = () => camDist().greaterThanEqual(hybridReach());
 /** Humidité de la chaussée (0 sec → 1 trempé). */
 export const wetness = uniform(0);
 
@@ -30,7 +49,7 @@ export function createBuildingMaterial(): THREE.MeshStandardNodeMaterial {
   const bay = s0.mul(3.3).add(s1.mul(3.6)).add(s2.mul(5.5)).add(s3.mul(1.9)).add(s4.mul(7.0));
   const floorH = s0.mul(3.25).add(s1.mul(2.9)).add(s2.mul(9.0)).add(s3.mul(3.6)).add(s4.mul(6.0));
   const winW = s0.mul(0.42).add(s1.mul(0.36)).add(s2.mul(0.22)).add(s3.mul(0.82)).add(s4.mul(0.5));
-  const winBottom = s0.mul(0.25).add(s1.mul(0.3)).add(s2.mul(0.2)).add(s3.mul(0.12)).add(s4.mul(0.55));
+  const winBottom0 = s0.mul(0.25).add(s1.mul(0.3)).add(s2.mul(0.2)).add(s3.mul(0.12)).add(s4.mul(0.55));
   const winTop = s0.mul(0.86).add(s1.mul(0.8)).add(s2.mul(0.9)).add(s3.mul(0.92)).add(s4.mul(0.85));
 
   const cell = vec2(uv().x.div(bay), uv().y.div(floorH));
@@ -42,10 +61,42 @@ export function createBuildingMaterial(): THREE.MeshStandardNodeMaterial {
   const detail = float(1).sub(smoothstep(0.12, 0.45, fw));
 
   const ground = step(id.y, 0.5); // rez-de-chaussée
+  // Types de face : 0 mur, 1 toit plat, 2 pan de toit, 3 modénature (corniche, balcon), 4 garde-corps ajouré.
+  const isWallF = float(1).sub(step(0.5, face));
+  const isOrn = step(2.5, face).mul(float(1).sub(step(3.5, face)));
+  const isRail = step(3.5, face);
+  // Balcon filant en relief aux 2e et 5e étages (même condition que hasBalconies côté géométrie) :
+  // les fenêtres de ces étages deviennent des portes-fenêtres.
+  const balcony = s0.add(s1).min(1)
+    .mul(step(abs(id.y.sub(2)), 0.1).add(step(abs(id.y.sub(5)), 0.1)).min(1))
+    .mul(step(0.4, fract(seed.mul(3.3)))).mul(step(0.25, fract(seed.mul(13.7))));
+  const winBottom = mix(winBottom0, float(0.03), balcony);
   const hw = winW.mul(0.5);
   const winUpper = band(f.x, float(0.5).sub(hw), float(0.5).add(hw), aa).mul(band(f.y, winBottom, winTop, aa));
-  const shop = band(f.x, 0.07, 0.93, aa).mul(band(f.y, 0.04, 0.78, aa)).mul(float(1).sub(s4)).mul(float(1).sub(s2));
-  const windowMask = mix(winUpper, shop, ground).mul(detail);
+  // Devanture : porte vitrée d'un côté, allège peinte sous la vitrine ; une boutique sur cinq a son rideau baissé.
+  const shopRnd = hash(id.x.mul(3.1).add(seed.mul(911.0)));
+  const doorX0 = mix(float(0.69), float(0.07), step(0.5, fract(shopRnd.mul(7.7))));
+  const doorX1 = doorX0.add(0.24);
+  const door = band(f.x, doorX0, doorX1, aa);
+  const riser = band(f.y, 0.0, 0.16, aa).mul(float(1).sub(door));
+  const isShutDown = step(0.8, shopRnd);
+  const shopArea = band(f.x, 0.07, 0.93, aa).mul(band(f.y, 0.0, 0.78, aa)).mul(float(1).sub(s4)).mul(float(1).sub(s2));
+  const shop = shopArea.mul(float(1).sub(riser)).mul(float(1).sub(isShutDown));
+  const windowMask = mix(winUpper, shop, ground).mul(detail).mul(isWallF);
+
+  // Fenêtres en retrait (parallaxe) : la vitre est 25 cm derrière la façade, l'embrasure apparaît selon l'angle de vue.
+  const Vp = normalize(cameraPosition.sub(positionWorld));
+  const Tp = normalize(cross(vec3(0, 1, 0), normalWorld).add(vec3(1e-4, 0, 0)));
+  const vn = max(dot(Vp, normalWorld), 0.15);
+  const DEPTH = 0.25;
+  const fs = vec2(
+    f.x.sub(dot(Vp, Tp).mul(DEPTH).div(vn).div(bay)),
+    f.y.sub(Vp.y.mul(DEPTH).div(vn).div(floorH)),
+  );
+  const glassUpper = band(fs.x, float(0.5).sub(hw), float(0.5).add(hw), aa).mul(band(fs.y, winBottom, winTop, aa));
+  const glassShop = band(fs.x, 0.07, 0.93, aa).mul(band(fs.y, 0.0, 0.78, aa)).mul(float(1).sub(s4)).mul(float(1).sub(s2));
+  const glassMask = mix(glassUpper, glassShop, ground).mul(windowMask);
+  const reveal = windowMask.sub(glassMask).clamp(0, 1);
 
   // Volets : fréquents sur les immeubles anciens et les maisons.
   const winSeed = hash(id.x.mul(17.0).add(id.y.mul(131.0)).add(seed.mul(9973.0)));
@@ -63,27 +114,181 @@ export function createBuildingMaterial(): THREE.MeshStandardNodeMaterial {
   // Salissures : bas des murs et bruit à grande échelle.
   const grime = mx_noise_float(positionWorld.mul(vec3(0.15, 0.6, 0.15))).mul(0.06)
     .add(float(1).sub(smoothstep(0.0, 4.0, uv().y)).mul(-0.08));
-  const wall = base.rgb.mul(float(1).add(grime)).mul(float(1).sub(ledge));
 
-  const glassTint = mix(vec3(0.10, 0.13, 0.16), vec3(0.16, 0.20, 0.22), winSeed);
-  let color: any = mix(wall, glassTint, windowMask);
-  color = mix(color, shutterColor, shutterMask);
+  // Matériaux CC0 (ambientCG) : enduit pour les immeubles et maisons, pierre pour les édifices religieux et
+  // une partie du Vieux-Lyon, verre pour les tours de bureaux. Coordonnées en mètres le long du mur.
+  const wuv = uv();
+  const plasterUV = wuv.div(2.2), stoneUV = wuv.div(vec2(1.6, 1.6)), glassUV = wuv.div(vec2(bay.mul(2), floorH.mul(2)));
+  const useStone = s2.add(s0.mul(step(0.8, fract(seed.mul(5.13))))).min(1);
+  const useGlass = s3.mul(step(0.45, fract(seed.mul(2.71))));
+  const sample = (k: 'color' | 'normal' | 'roughness') => {
+    const a = texture(tex('plaster', k), plasterUV);
+    const b = texture(tex('stone', k), stoneUV);
+    const c = texture(tex('glass', k), glassUV);
+    return mix(mix(a, b, useStone), c, useGlass);
+  };
+  const albedo = sample('color').rgb;
+  // Teinte de la palette lyonnaise conservée : on n'emprunte à la photo que ses variations (normalisées).
+  const texVar = albedo.div(max(luminance(albedo), 0.05)).mul(luminance(albedo).div(0.55)).clamp(0, 2);
+  const wallTint = mix(base.rgb, vec3(1), useGlass.mul(0.85));
+  // Coulures sous les appuis de fenêtre (eau de pluie) : traînées verticales irrégulières qui s'estompent vers le bas.
+  const streakN = mx_noise_float(vec3(uv().x.mul(6.0), uv().y.mul(0.4), seed.mul(10.0))).mul(0.5).add(0.5);
+  const streak = band(f.x, float(0.5).sub(hw), float(0.5).add(hw), aa).mul(smoothstep(winBottom.sub(0.45), winBottom, f.y))
+    .mul(step(f.y, winBottom)).mul(streakN).mul(float(1).sub(ground)).mul(float(1).sub(s3)).mul(detail).mul(0.16);
+  const wall = wallTint.mul(mix(float(1), texVar, float(0.6))).mul(float(1).add(grime).sub(streak)).mul(float(1).sub(ledge));
+
+  // Fenêtres : encadrement clair, ombre portée du linteau, vitre qui reflète le ciel (Fresnel).
+  const hwF = hw.add(0.05);
+  const frame = band(f.x, float(0.5).sub(hwF), float(0.5).add(hwF), aa).mul(band(f.y, winBottom.sub(0.04), winTop.add(0.04), aa))
+    .mul(float(1).sub(ground)).mul(float(1).sub(s3)).mul(detail).mul(isWallF);
+  const winV = f.y.sub(winBottom).div(winTop.sub(winBottom));
+  const lintelShadow = smoothstep(0.75, 1.0, winV).mul(0.55);
+  const winVs = fs.y.sub(winBottom).div(winTop.sub(winBottom));
+  const mullion = band(fs.x, -0.012, 0.012, aa).add(band(fs.x.sub(0.5), -0.012, 0.012, aa)).min(1)
+    .add(band(winVs, 0.6, 0.63, aa)).min(1).mul(float(1).sub(ground)).mul(float(1).sub(s3));
+  const V = normalize(cameraPosition.sub(positionWorld));
+  const fres = pow(float(1).sub(abs(dot(normalWorld, V))), 3);
+  const skyRefl = mix(vec3(0.45, 0.52, 0.60), vec3(0.78, 0.84, 0.92), V.y.mul(-1).add(0.5).clamp(0, 1));
+  const interior = mix(vec3(0.05, 0.055, 0.06), vec3(0.12, 0.11, 0.10), winSeed);
+  // Vitrines : intérieur éclairé et coloré (marchandises), moins de reflet que les fenêtres d'étage.
+  // Intérieur de boutique en fausse profondeur : mur du fond 1,4 m derrière la vitre, étagères tous les 45 cm
+  // chargées d'articles colorés (teinte par article), sol sombre. Plus sombre que la rue en plein jour.
+  const shopSeed = hash(id.x.mul(7.0).add(seed.mul(4271.0)));
+  const D2 = 1.4;
+  const fb = vec2(f.x.sub(dot(Vp, Tp).mul(D2).div(vn).div(bay)), f.y.sub(Vp.y.mul(D2).div(vn).div(floorH)));
+  const bx = fb.x.mul(bay), by = fb.y.mul(floorH);
+  const shelfF = fract(by.div(0.45));
+  const itemId = floor(vec2(bx.div(0.17), by.div(0.45)));
+  const itemH = hash(itemId.x.mul(1.73).add(itemId.y.mul(31.1)).add(shopSeed.mul(77.0)));
+  const itemCol = mix(mix(vec3(0.62, 0.22, 0.16), vec3(0.18, 0.32, 0.55), step(0.33, itemH)),
+    mix(vec3(0.78, 0.72, 0.52), vec3(0.20, 0.45, 0.28), step(0.8, itemH)), step(0.6, itemH));
+  const shelves = band(by, 0.45, 2.3, float(0.01));
+  const item = step(0.1, shelfF).mul(step(shelfF, itemH.mul(0.4).add(0.35)))
+    .mul(band(fract(bx.div(0.17)), 0.1, 0.9, float(0.02))).mul(step(0.15, itemH)).mul(shelves);
+  const board = step(shelfF, 0.06).mul(shelves);
+  const backWall = mix(vec3(0.58, 0.53, 0.45), vec3(0.42, 0.45, 0.48), shopSeed);
+  const goods = mix(mix(backWall, itemCol, item), vec3(0.32, 0.24, 0.17), board);
+  const shopFloor = step(by, 0.05);
+  const shopInterior = mix(goods, vec3(0.08, 0.07, 0.06), shopFloor).mul(0.5);
+  const winInterior = mix(interior, shopInterior, ground);
+  const reflAmt = mix(fres.mul(0.75).add(0.25), fres.mul(0.7).add(0.18), ground);
+  const glassCol = mix(winInterior, skyRefl, reflAmt).mul(float(1).sub(lintelShadow.mul(float(1).sub(ground))));
+  const frameCol = mix(vec3(0.86, 0.84, 0.80), vec3(0.32, 0.30, 0.28), step(0.7, fract(seed.mul(11.3))));
+
+  let color: any = mix(wall, frameCol, frame.mul(0.9));
+  // Embrasure : même matériau que le mur, dans l'ombre du retrait.
+  color = mix(color, wall.mul(0.55), reveal);
+  color = mix(color, glassCol, glassMask);
+  color = mix(color, frameCol.mul(0.9), mullion.mul(glassMask));
+  color = mix(color, shutterColor.mul(texVar.mul(0.3).add(0.7)), shutterMask);
+  // Devanture : encadrement peint (vert anglais, bordeaux, noir, bleu nuit) et enseigne au-dessus de la vitrine.
+  const shopHue = fract(seed.mul(5.9).add(id.x.mul(0.37)));
+  const shopPaint = mix(mix(vec3(0.07, 0.16, 0.11), vec3(0.28, 0.06, 0.07), step(0.3, shopHue)),
+    mix(vec3(0.04, 0.04, 0.045), vec3(0.07, 0.10, 0.20), step(0.8, shopHue)), step(0.55, shopHue));
+  const shopZone = ground.mul(float(1).sub(s4)).mul(float(1).sub(s2)).mul(isWallF).mul(detail);
+  const shopFrame = band(f.x, 0.04, 0.96, aa).mul(band(f.y, 0.0, 0.9, aa)).sub(shopArea).clamp(0, 1);
+  const sign = band(f.x, 0.07, 0.93, aa).mul(band(f.y, 0.81, 0.89, aa));
+  const doorRail = band(f.y, 0.0, 0.1, aa).mul(door);
+  const bar = (x: any, c: any) => band(x, c.sub(0.012), c.add(0.012), aa);
+  const shopBars = bar(f.x, doorX0).add(bar(f.x, doorX1)).add(band(f.y, 0.655, 0.675, aa)).add(bar(f.x, float(0.5).add(fract(shopRnd.mul(3.3)).sub(0.5).mul(0.1))).mul(float(1).sub(door)))
+    .min(1);
+  const panels = riser.add(doorRail).add(shopBars).min(1).mul(shopArea).mul(shopZone);
+  color = mix(color, shopPaint.mul(texVar.mul(0.25).add(0.75)), shopFrame.add(sign).add(panels).min(1).mul(shopZone));
+  // Rideau métallique baissé (une boutique sur cinq) : lames horizontales galvanisées, coffre en haut.
+  const closedShop = isShutDown.mul(shopZone);
+  const slat = fract(f.y.mul(floorH).div(0.09));
+  const shutterMetal = mix(vec3(0.46, 0.47, 0.48), vec3(0.34, 0.35, 0.36), smoothstep(0.7, 0.95, slat))
+    .mul(mx_noise_float(positionWorld.mul(vec3(0.8, 3.0, 0.8))).mul(0.08).add(1)).mul(float(1).add(grime));
+  color = mix(color, shutterMetal, closedShop.mul(band(f.x, 0.07, 0.93, aa)).mul(band(f.y, 0.0, 0.8, aa)));
+  // Enseigne : lettrage clair centré (glyphes à jambages et barres tirés au hasard), longueur variable.
+  const textW = fract(shopRnd.mul(13.1)).mul(0.35).add(0.3);
+  const textZone = band(f.x, float(0.5).sub(textW.mul(0.5)), float(0.5).add(textW.mul(0.5)), aa);
+  const lx = f.x.mul(bay).div(0.15);
+  const lf = fract(lx), ly = f.y.sub(0.826).div(0.048);
+  const glyph = hash(floor(lx).add(seed.mul(131.0)).add(id.x.mul(17.0)));
+  const gb = (k: number) => step(0.5, fract(glyph.mul(2 ** k)));
+  const inBox = band(ly, 0.0, 1.0, float(0.02)).mul(band(lf, 0.08, 0.78, float(0.02))).mul(step(0.1, glyph));
+  const strokes = step(lf, 0.22).add(step(0.58, lf).mul(gb(1)))
+    .add(step(0.82, ly).mul(gb(2))).add(band(ly, 0.42, 0.58, float(0.02)).mul(gb(3))).add(step(ly, 0.18).mul(gb(4))).min(1);
+  const letters = strokes.mul(inBox).mul(textZone).mul(sign).mul(shopZone);
+  const letterCol = mix(vec3(0.93, 0.86, 0.66), vec3(0.95, 0.95, 0.93), step(0.5, shopRnd));
+  color = mix(color, letterCol, letters.mul(0.9));
+
+  // Garde-corps en fer forgé (immeubles anciens) : balcon filant au 2e et au 5e, appuis de fenêtre ailleurs.
+  const oldStyle = s0.add(s1).min(1).mul(float(1).sub(ground)).mul(detail);
+  const railTop = winBottom.add(0.3);
+  const railX = band(f.x, float(0.5).sub(hw).sub(0.03), float(0.5).add(hw).add(0.03), aa);
+  const railZone = band(f.y, winBottom.sub(0.02), railTop, aa).mul(railX).mul(oldStyle).mul(step(0.25, fract(seed.mul(13.7))))
+    .mul(float(1).sub(balcony)).mul(isWallF);
+  const bars = smoothstep(0.55, 0.75, fract(uv().x.div(0.12))).add(band(f.y, railTop.sub(0.035), railTop, aa))
+    .add(band(f.y, winBottom.sub(0.02), winBottom.add(0.02), aa)).min(1);
+  color = mix(color, vec3(0.05, 0.05, 0.055), railZone.mul(bars));
 
   // Toits : bruit + lignes de tuiles / zinc sur les pans.
   const roofNoise = mx_noise_float(positionWorld.mul(0.35)).mul(0.08).add(1);
   const roofLines = step(0.5, face.sub(1)).mul(smoothstep(0.0, 0.12, fract(positionWorld.y.mul(3.0))).mul(0.12).add(0.88));
-  const roofColor = base.rgb.mul(roofNoise).mul(mix(float(1), roofLines, step(1.5, face)));
-  const isRoof = step(0.5, face);
-  m.colorNode = vec4(mix(color, roofColor, isRoof), 1);
+  // Pans de toit : tuiles canal (texture CC0 projetée dans le plan du pan), teintées par la couleur du toit
+  // (terre cuite ou ardoise/zinc) ; mousse et salissures à grande échelle.
+  const Nr = normalWorld;
+  const Tr = normalize(cross(vec3(0, 1, 0), Nr).add(vec3(1e-4, 0, 0)));
+  const Br = cross(Nr, Tr);
+  const roofUV = vec2(dot(positionWorld, Tr), dot(positionWorld, Br)).div(2.2);
+  const roofT = texture(tex('roof', 'color'), roofUV).rgb;
+  const roofVar = roofT.div(max(luminance(roofT), 0.05)).mul(luminance(roofT).div(0.45)).clamp(0, 2);
+  const slope = step(1.5, face).mul(step(face, 2.5));
+  const roofDirt = mx_noise_float(positionWorld.mul(0.08)).mul(0.5).add(0.5);
+  // Tuiles canal lyonnaises (toits terre cuite) : ondulation des tuiles, rangs qui se recouvrent, teinte par tuile.
+  const terracotta = step(base.b.mul(1.35), base.r).mul(slope);
+  const rm = vec2(dot(positionWorld, Tr), dot(positionWorld, Br));
+  const TW = 0.24, TL = 0.42;
+  const wave = sin(rm.x.mul(Math.PI * 2 / TW));
+  const rowF = fract(rm.y.div(TL));
+  const tileId = vec2(floor(rm.x.div(TW)), floor(rm.y.div(TL)));
+  const tileVar = hash(tileId.x.mul(12.7).add(tileId.y.mul(57.3)));
+  const canalShade = wave.mul(0.18).add(0.86).mul(smoothstep(0.0, 0.18, rowF).mul(0.25).add(0.75))
+    .mul(tileVar.mul(0.24).add(0.88));
+  const canalTint = mix(vec3(1), vec3(0.78, 0.82, 0.70), step(0.9, tileVar).mul(roofDirt));
+  // Au loin, l'ondulation (24 cm) scintillerait : on la fond vers sa teinte moyenne.
+  const canalFar = smoothstep(0.25, 0.7, fwidth(rm.x).div(TW));
+  const tileShade = mix(mix(roofLines, roofVar, 0.85), mix(canalShade.mul(canalTint), float(0.84), canalFar), terracotta);
+  const roofColor = base.rgb.mul(roofNoise).mul(mix(float(1), tileShade, slope))
+    .mul(mix(float(1), roofDirt.mul(0.35).add(0.72), slope));
+  const isRoof = step(0.5, face).mul(float(1).sub(step(2.5, face)));
+  // Modénature : pierre claire (teinte du mur éclaircie), grain du matériau et salissures.
+  const ornColor = base.rgb.mul(mix(float(1), texVar, float(0.6))).mul(float(1).add(grime.mul(0.7)));
+  // Garde-corps en fer forgé : barreaux, main courante, lisse basse et volutes simplifiées.
+  const ru = uv().x, rv = uv().y;
+  const railKeep = step(fract(ru.div(0.11)), 0.22)
+    .add(step(rv, 0.06)).add(step(0.93, rv)).add(band(rv, 0.16, 0.2, float(0.002)))
+    .add(step(abs(length(vec2(fract(ru.div(0.44)).sub(0.5).mul(0.44), rv.sub(0.84))).sub(0.07)), 0.012))
+    .min(1);
+  const ironCol = vec3(0.045, 0.045, 0.05);
+  const facadeCol = mix(mix(color, roofColor, isRoof), ornColor, isOrn);
+  m.colorNode = vec4(mix(facadeCol, ironCol, isRail), 1);
 
-  m.roughnessNode = mix(mix(float(0.88), float(0.12), windowMask), float(0.75), isRoof);
+  const texRough = sample('roughness').r;
+  m.roughnessNode = mix(mix(mix(texRough.mul(0.3).add(0.62), float(0.08), windowMask), float(0.75), isRoof), float(0.45), isRail);
+
+  // Relief des matériaux : carte de normales en espace tangent (murs verticaux : T = haut × N, B = haut).
+  const nT = sample('normal').xyz.mul(2).sub(1);
+  const isWallN = isWallF.add(isOrn).mul(float(1).sub(windowMask)).mul(float(1).sub(frame));
+  const N = normalWorld;
+  const T = normalize(cross(vec3(0, 1, 0), N).add(vec3(1e-4, 0, 0)));
+  const bumped = normalize(T.mul(nT.x).add(vec3(0, 1, 0).mul(nT.y)).add(N.mul(nT.z)));
+  const nR = texture(tex('roof', 'normal'), roofUV).xyz.mul(2).sub(1);
+  // Tuiles canal : normale inclinée selon l'ondulation (dérivée du sinus) et ressaut au bas de chaque rang.
+  const canalN = normalize(Tr.mul(cos(rm.x.mul(Math.PI * 2 / TW)).mul(-0.45)).add(Br.mul(step(rowF, 0.08).mul(0.5))).add(Nr));
+  const roofBump = normalize(mix(Tr.mul(nR.x).add(Br.mul(nR.y)).add(Nr.mul(nR.z)), mix(canalN, Nr, canalFar), terracotta));
+  const nWorld = normalize(mix(mix(N, bumped, isWallN.mul(0.9)), roofBump, slope));
+  m.normalNode = normalize(cameraViewMatrix.mul(vec4(nWorld, 0)).xyz);
+  m.maskNode = nearMask().and(railKeep.mul(isRail).add(float(1).sub(isRail)).greaterThan(0.5));
   m.metalnessNode = float(0);
 
   // Nuit : fenêtres allumées aléatoirement, vitrines éclairées.
   const lit = step(0.55, hash(winSeed.mul(91.7))).mul(float(1).sub(closed));
   const warm = mix(vec3(1.0, 0.72, 0.42), vec3(0.85, 0.9, 1.0), step(0.85, winSeed));
   const shopGlow = ground.mul(1.6);
-  m.emissiveNode = warm.mul(windowMask.mul(lit.add(shopGlow)).mul(nightFactor).mul(float(1).sub(isRoof)).mul(1.4));
+  m.emissiveNode = warm.mul(windowMask.mul(lit.add(shopGlow)).mul(nightFactor).mul(isWallF).mul(1.4));
   return m;
 }
 
@@ -98,7 +303,8 @@ export function createRoadMaterial(): THREE.MeshStandardNodeMaterial {
   const info = attribute('info', 'vec4');
   const cls = info.x, roadW = info.y, oneway = info.z, kind = info.w;
   const along = uv().y;
-  const isAsphalt = isStyle(kind, 0), isSidewalk = isStyle(kind, 1), isPaving = isStyle(kind, 2), isStone = isStyle(kind, 3);
+  const isZebra = isStyle(kind, 4);
+  const isAsphalt = isStyle(kind, 0).add(isZebra), isSidewalk = isStyle(kind, 1), isPaving = isStyle(kind, 2), isStone = isStyle(kind, 3);
 
   const ribbonW = roadW.add(isSidewalk.mul(4.8));
   const lateral = uv().x.sub(0.5).mul(ribbonW); // mètres depuis l'axe
@@ -109,7 +315,33 @@ export function createRoadMaterial(): THREE.MeshStandardNodeMaterial {
   const p = positionWorld.xz;
   const n1 = mx_noise_float(vec3(p.mul(0.25), 0)).mul(0.5).add(0.5);
   const n2 = mx_noise_float(vec3(p.mul(3.0), 1)).mul(0.5).add(0.5);
-  const asphalt = vec3(0.105, 0.105, 0.11).mul(n1.mul(0.35).add(0.8)).mul(n2.mul(0.15).add(0.92));
+  // Textures CC0 (repère monde, pas d'étirement le long des rubans).
+  // Parapets et murs de quai (faces verticales) : projection sur le plan vertical, pas d'étirement en bandes.
+  const vertUV = vec2(positionWorld.x.add(positionWorld.z), positionWorld.y);
+  const uvA = p.div(2.5), uvP = p.div(2.0), uvC = mix(vertUV, p, step(0.5, abs(normalWorld.y))).div(1.4);
+  const tA = texture(tex('asphalt', 'color'), uvA).rgb;
+  const tPraw = texture(tex('paving', 'color'), uvP).rgb;
+  // Dalles lyonnaises : gris clair, peu saturé (la texture source est beige).
+  const tP = mix(tPraw, vec3(luminance(tPraw)), 0.7).mul(vec3(0.97, 0.97, 0.95));
+  // Faces verticales (murs de quai, flancs et parapets de ponts) : pierre de taille appareillée.
+  const vertical = float(1).sub(step(0.5, abs(normalWorld.y)));
+  const uvV = vertUV.div(2.4);
+  const tC = mix(texture(tex('cobble', 'color'), uvC).rgb, texture(tex('ashlar', 'color'), uvV).rgb, vertical);
+  const asphaltBase = tA.mul(0.75).mul(n1.mul(0.3).add(0.85)).mul(n2.mul(0.1).add(0.95));
+  // Reprises d'enrobé (rectangles plus sombres), tampons de regard en fonte et grilles d'avaloir.
+  const patchN = mx_noise_float(vec3(floor(p.div(vec2(3.0, 6.0))).mul(0.37), 9)).mul(0.5).add(0.5);
+  const patch = step(0.72, patchN).mul(isAsphalt).mul(float(1).sub(isZebra));
+  const mhAlong = fract(along.div(37.0)).sub(0.5).mul(37.0);
+  const mhLat = lateral.sub(roadW.mul(0.22));
+  const mhR = length(vec2(mhAlong, mhLat));
+  const manhole = step(mhR, 0.33).mul(isAsphalt).mul(step(5.0, roadW));
+  const mhRing = band(mhR, 0.28, 0.33, aw.add(0.005));
+  const mhGrid = band(fract(mhAlong.mul(6.0)), 0.0, 0.5, aw.mul(6)).mul(0.25).add(0.75);
+  const gratD = vec2(fract(along.div(23.0)).sub(0.5).mul(23.0), abs(lateral).sub(roadW.mul(0.5).sub(0.35)));
+  const grate = step(abs(gratD.x), 0.45).mul(step(abs(gratD.y), 0.2)).mul(isAsphalt).mul(step(cls, 5.5));
+  const iron = vec3(0.075, 0.07, 0.065);
+  const asphalt = mix(mix(asphaltBase.mul(mix(float(1), float(0.72), patch)), iron.mul(mhGrid).mul(float(1).add(mhRing.mul(0.6))), manhole),
+    iron.mul(band(fract(gratD.x.mul(5.0)), 0.0, 0.55, aw.mul(5)).mul(0.6).add(0.4)), grate);
 
   // Marquages.
   const marked = step(cls, 5.5).mul(step(5.4, roadW));
@@ -117,46 +349,74 @@ export function createRoadMaterial(): THREE.MeshStandardNodeMaterial {
   const edgeD = abs(lateral).sub(roadW.mul(0.5).sub(0.45));
   const edges = band(edgeD, -0.06, 0.06, aw).mul(step(cls, 3.5));
   const paintWear = smoothstep(0.25, 0.6, mx_noise_float(vec3(p.mul(1.7), 2)).mul(0.5).add(0.5));
-  const paint = centre.add(edges).mul(marked).mul(paintWear).mul(isAsphalt);
+  // Passage piéton : bandes de 50 cm espacées de 50 cm, usées au passage des roues.
+  const zebra = band(fract(lateral.div(1.0).add(0.25)), 0.0, 0.5, aw).mul(isZebra)
+    .mul(smoothstep(0.15, 0.45, mx_noise_float(vec3(p.mul(2.3), 5)).mul(0.5).add(0.5)).mul(0.35).add(0.65));
+  const paint = centre.mul(float(1).sub(isZebra)).add(edges).mul(marked).mul(paintWear).mul(isAsphalt).add(zebra).min(1);
 
-  // Trottoirs : dalles 0,6 m, bordure granit.
-  const tile = fract(p.div(0.6));
-  const tileLines = max(band(tile.x, 0.0, 0.04, 0.02), band(tile.y, 0.0, 0.04, 0.02));
+  // Trottoirs : dalles texturées, bordure granit.
   const curbD = abs(lateral).sub(roadW.mul(0.5));
   const curb = band(curbD, 0.0, 0.25, aw);
-  const sidewalk = mix(vec3(0.46, 0.45, 0.43).mul(n1.mul(0.2).add(0.9)).mul(float(1).sub(tileLines.mul(0.18))), vec3(0.62, 0.61, 0.58), curb);
+  const sidewalk = mix(tP.mul(0.9).mul(n1.mul(0.15).add(0.92)), vec3(0.62, 0.61, 0.58).mul(tA.mul(1.6).add(0.5)), curb);
 
-  // Rues piétonnes : grandes dalles claires.
-  const slab = fract(p.div(vec2(1.2, 0.8)));
-  const slabLines = max(band(slab.x, 0.0, 0.025, 0.02), band(slab.y, 0.0, 0.035, 0.02));
-  const paving = vec3(0.66, 0.6, 0.52).mul(n1.mul(0.18).add(0.9)).mul(float(1).sub(slabLines.mul(0.2)));
+  // Rues piétonnes : dalles plus claires.
+  const paving = tP.mul(vec3(1.12, 1.04, 0.92)).mul(n1.mul(0.15).add(0.92));
 
-  const stone = vertexColor().rgb.mul(n1.mul(0.2).add(0.9));
+  const stone = vertexColor().rgb.mul(tC.div(max(luminance(tC), 0.05)).mul(0.9)).mul(n1.mul(0.15).add(0.92));
 
   let color: any = asphalt.mul(isAsphalt).add(sidewalk.mul(isSidewalk)).add(paving.mul(isPaving)).add(stone.mul(isStone));
   color = mix(color, vec3(0.82, 0.82, 0.78), paint);
   // Chaussée mouillée : plus sombre et plus brillante.
   const wet = wetness.mul(isAsphalt.add(isPaving).add(isSidewalk).min(1));
   m.colorNode = vec4(color.mul(float(1).sub(wet.mul(0.45))), 1);
-  m.roughnessNode = mix(mix(float(0.92), float(0.55), paint), float(0.08), wet.mul(smoothstep(0.35, 0.7, n1)));
+  const texRough = texture(tex('asphalt', 'roughness'), uvA).r.mul(isAsphalt)
+    .add(texture(tex('paving', 'roughness'), uvP).r.mul(isSidewalk.add(isPaving)))
+    .add(texture(tex('cobble', 'roughness'), uvC).r.mul(isStone));
+  m.roughnessNode = mix(mix(texRough, float(0.55), paint), float(0.08), wet.mul(smoothstep(0.35, 0.7, n1)));
+  // Normal map (sol horizontal : T = +X, B = -Z, N = +Y), atténuée sur la peinture et l'eau.
+  const nT = texture(tex('asphalt', 'normal'), uvA).rgb.mul(isAsphalt)
+    .add(texture(tex('paving', 'normal'), uvP).rgb.mul(isSidewalk.add(isPaving)))
+    .add(texture(tex('cobble', 'normal'), uvC).rgb.mul(isStone)).mul(2).sub(1);
+  const flat = paint.add(wet.mul(0.6)).min(1);
+  const nGround = normalize(mix(vec3(nT.x, nT.z, nT.y.negate()), vec3(0, 1, 0), flat));
+  const nA = texture(tex('ashlar', 'normal'), uvV).rgb.mul(2).sub(1);
+  const Tv = normalize(cross(vec3(0, 1, 0), normalWorld).add(vec3(1e-4, 0, 0)));
+  const nWall = normalize(Tv.mul(nA.x).add(vec3(0, 1, 0).mul(nA.y)).add(normalWorld.mul(nA.z)));
+  const nWorld = mix(mix(normalWorld, nWall, vertical.mul(isStone)), nGround, step(0.5, normalWorld.y));
+  m.normalNode = normalize(cameraViewMatrix.mul(vec4(nWorld, 0)).xyz);
   m.metalnessNode = float(0);
+  m.maskNode = nearMask();
   return m;
 }
 
 // ---------------------------------------------------------------------------
 // Relief drapé de l'orthophoto
 // ---------------------------------------------------------------------------
-export function createTerrainMaterial(map: THREE.Texture | null): THREE.MeshStandardNodeMaterial {
+export function createTerrainMaterial(map: THREE.Texture | null, waterMask: THREE.Texture | null = null): THREE.MeshStandardNodeMaterial {
   const m = new THREE.MeshStandardNodeMaterial(map ? { map } : { color: 0x7a8a6a });
   m.roughness = 1;
   m.metalness = 0;
+  // Sol découpé au contour exact du fleuve (les murs de quai prennent le relais jusqu'à l'eau).
+  m.maskNode = waterMask ? nearMask().and(texture(waterMask, uv()).r.lessThan(0.5)) : nearMask();
   if (map) {
-    // Léger contraste + grain de détail au sol proche.
-    const grain = mx_noise_float(vec3(positionWorld.xz.mul(1.5), 0)).mul(0.06).add(1);
+    const p = positionWorld.xz;
+    // L'orthophoto (≈ 25 cm/px) est floue de près et contient voitures, ombres et toits : elle ne sert qu'à
+    // classer le sol (végétation ou minéral) et à le teinter. Le détail vient de vraies textures CC0.
+    const ortho = (texture(map) as any).level(float(3)).rgb.pow(1.12);
+    const orthoSharp = texture(map).rgb.pow(1.12).mul(1.05);
+    const green = smoothstep(0.015, 0.06, ortho.g.sub(ortho.r.add(ortho.b).mul(0.5)));
+    const grassT = texture(tex('grass', 'color'), p.div(3.0)).rgb;
+    const paveT = texture(tex('paving', 'color'), p.div(2.0)).rgb;
+    const stoneT = texture(tex('stone', 'color'), positionWorld.xy.add(positionWorld.zy).div(2.5)).rgb;
+    const grass = grassT.mul(ortho.div(max(luminance(ortho), 0.04)).mul(0.35).add(0.75)).mul(0.85);
+    const mineral = vec3(luminance(paveT)).mul(vec3(0.98, 0.96, 0.92)).mul(luminance(ortho).mul(1.2).add(0.55).min(1.25));
     // Pentes raides (berges, talus) : maçonnerie plutôt qu'une orthophoto étirée.
     const steep = float(1).sub(smoothstep(0.55, 0.85, normalWorld.y));
-    const stone = vec3(0.42, 0.40, 0.37).mul(mx_noise_float(positionWorld.mul(0.8)).mul(0.12).add(1));
-    m.colorNode = vec4(mix(THREE.TSL.texture(map).rgb.pow(1.12).mul(1.05).mul(grain), stone, steep), 1);
+    const ground = mix(mix(mineral, grass, green), stoneT.mul(0.85), steep);
+    // De près : sol texturé ; au loin (vue drone) : orthophoto, plus lisible.
+    const far = smoothstep(60, 180, camDist());
+    m.colorNode = vec4(mix(ground, orthoSharp, far), 1);
+    m.roughnessNode = mix(float(0.95), float(0.85), green);
   }
   return m;
 }
@@ -174,13 +434,26 @@ export function createWaterMaterial(): THREE.MeshPhysicalNodeMaterial {
     .add(mx_noise_float(vec3(q.mul(1.8).sub(vec2(t.mul(1.3), 0)), 7)).mul(0.12));
   const dx = h(p.add(vec2(e, 0))).sub(h(p.sub(vec2(e, 0))));
   const dz = h(p.add(vec2(0, e))).sub(h(p.sub(vec2(0, e))));
-  const nWorld = normalize(vec3(dx.mul(-0.35), 1, dz.mul(-0.35)));
+  // Au loin, vagues aplanies : le fleuve devient un miroir calme (reflet net des façades et du ciel) au lieu d'un
+  // bruit de normales qui donnait un aspect de gravier en vue rasante.
+  const calm = float(1).sub(smoothstep(60, 320, camDist()).mul(0.85));
+  const nWorld = normalize(vec3(dx.mul(-0.35).mul(calm), 1, dz.mul(-0.35).mul(calm)));
   m.normalNode = normalize(cameraViewMatrix.mul(vec4(nWorld, 0)).xyz);
   m.colorNode = vec4(mix(vec3(0.05, 0.11, 0.12), vec3(0.08, 0.16, 0.15), mx_noise_float(vec3(p.mul(0.01), 0)).mul(0.5).add(0.5)), 1);
-  m.roughness = 0.04;
+  m.roughnessNode = mix(float(0.04), float(0.1), smoothstep(80, 400, camDist()));
   m.metalness = 0;
   m.specularIntensity = 1;
   m.ior = 1.333;
+  // Poids des reflets en espace écran (Fresnel de Schlick, eau F0 ≈ 0,02), lu par le post-traitement.
+  const Vw = normalize(cameraPosition.sub(positionWorld));
+  const fresW = float(0.02).add(pow(float(1).sub(max(dot(Vw, nWorld), 0)), 5).mul(0.98));
+  m.mrtNode = mrt({ refl: fresW.mul(nearMask().select(float(1), float(0))) });
+  // Mode photoréaliste : l'eau passe au-dessus de la surface photographiée du fleuve (reflets figés, bateaux
+  // aplatis, scintillement de profondeur). Les quais et les ponts du maillage restent au-dessus.
+  m.positionNode = positionLocal.add(vec3(0, hybrid.mul(0.6), 0));
+  m.polygonOffset = true;
+  m.polygonOffsetFactor = -2;
+  m.polygonOffsetUnits = -4;
   return m;
 }
 
@@ -189,64 +462,115 @@ export function createRailMaterial(): THREE.MeshStandardNodeMaterial {
   m.polygonOffset = true;
   m.polygonOffsetFactor = -4;
   m.polygonOffsetUnits = -4;
+  m.maskNode = nearMask();
   return m;
 }
 
 // ---------------------------------------------------------------------------
 // Arbres (géométrie unique instanciée)
 // ---------------------------------------------------------------------------
+/**
+ * Arbre d'alignement (platane / tilleul) : tronc et branches maîtresses texturés d'écorce, houppier en cartes
+ * de feuillage (texture CC0 avec opacité), orientées au hasard dans un ellipsoïde. Attribut `part` : 0 bois, 1 feuilles.
+ */
 export function createTreeGeometry(): THREE.BufferGeometry {
-  const parts: THREE.BufferGeometry[] = [];
-  const trunk = new THREE.CylinderGeometry(0.16, 0.26, 3.2, 7, 1, true);
-  trunk.translate(0, 1.6, 0);
-  paint(trunk, [0.30, 0.24, 0.18]);
-  parts.push(trunk);
-  // Houppier : plusieurs icosaèdres déformés (silhouette de platane / tilleul).
-  const blobs: [number, number, number, number][] = [[0, 5.6, 0, 2.6], [1.3, 4.9, 0.6, 1.9], [-1.2, 5.1, -0.5, 2.0], [0.3, 6.7, -0.9, 1.7], [-0.4, 4.6, 1.3, 1.6]];
-  blobs.forEach(([x, y, z, r], k) => {
-    const g = new THREE.IcosahedronGeometry(r, 1);
-    const pos = g.attributes.position as THREE.BufferAttribute;
-    for (let v = 0; v < pos.count; v++) {
-      const px = pos.getX(v), py = pos.getY(v), pz = pos.getZ(v);
-      const d = 1 + 0.22 * Math.sin(px * 3.1 + k) * Math.cos(pz * 2.7 + py * 1.3);
-      pos.setXYZ(v, px * d, py * d * 0.85, pz * d);
+  const pos: number[] = [], nrm: number[] = [], uvs: number[] = [], part: number[] = [], cuv: number[] = [];
+  let seed = 7;
+  const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+  let leafRep = 4;
+  const uvOff = [0, 0];
+  const push = (g: THREE.BufferGeometry, p: number) => {
+    const ng = g.index ? g.toNonIndexed() : g;
+    ng.computeVertexNormals();
+    const P = ng.attributes.position.array, N = ng.attributes.normal.array, U = ng.attributes.uv.array;
+    for (let k = 0; k < P.length / 3; k++) {
+      pos.push(P[k * 3], P[k * 3 + 1], P[k * 3 + 2]);
+      if (p >= 1) {
+        // Feuillage : normale sphérique depuis le centre du houppier (éclairage volumique, pas de plans visibles).
+        const nx = P[k * 3], ny = (P[k * 3 + 1] - 5.4) * 1.4, nz = P[k * 3 + 2];
+        const l = Math.hypot(nx, ny, nz) || 1;
+        nrm.push(nx / l, ny / l, nz / l);
+        // Atlas de 4 feuilles répété : feuilles d'environ 25 cm, décalage aléatoire par grappe.
+        uvs.push(U[k * 2] * leafRep + uvOff[0], U[k * 2 + 1] * leafRep + uvOff[1]);
+        cuv.push(p === 2 ? 0.5 : U[k * 2], p === 2 ? 0.5 : U[k * 2 + 1]);
+      } else {
+        nrm.push(N[k * 3], N[k * 3 + 1], N[k * 3 + 2]);
+        uvs.push(U[k * 2], U[k * 2 + 1]);
+        cuv.push(0.5, 0.5);
+      }
+      part.push(p);
     }
-    g.translate(x, y, z);
-    paint(g, k % 2 ? [0.20, 0.30, 0.13] : [0.24, 0.35, 0.15]);
-    parts.push(g.index ? g.toNonIndexed() : g);
-  });
-  const merged = mergeSimple(parts.map((p) => (p.index ? p.toNonIndexed() : p)));
-  merged.computeVertexNormals();
-  return merged;
-}
-
-function paint(g: THREE.BufferGeometry, c: number[]) {
-  const n = g.attributes.position.count;
-  const col = new Float32Array(n * 3);
-  for (let k = 0; k < n; k++) col.set(c, k * 3);
-  g.setAttribute('color', new THREE.BufferAttribute(col, 3));
-}
-
-function mergeSimple(list: THREE.BufferGeometry[]): THREE.BufferGeometry {
-  const total = list.reduce((s, g) => s + g.attributes.position.count, 0);
-  const pos = new Float32Array(total * 3), col = new Float32Array(total * 3);
-  let o = 0;
-  for (const g of list) {
-    pos.set(g.attributes.position.array as Float32Array, o * 3);
-    col.set(g.attributes.color.array as Float32Array, o * 3);
-    o += g.attributes.position.count;
+  };
+  // Tronc + 4 branches maîtresses.
+  const trunk = new THREE.CylinderGeometry(0.17, 0.27, 3.4, 9, 1, true);
+  trunk.scale(1, 1, 1);
+  trunk.translate(0, 1.7, 0);
+  const tu = trunk.attributes.uv as THREE.BufferAttribute;
+  for (let k = 0; k < tu.count; k++) tu.setXY(k, tu.getX(k) * 1.2, tu.getY(k) * 2.2);
+  push(trunk, 0);
+  for (let b = 0; b < 4; b++) {
+    const br = new THREE.CylinderGeometry(0.06, 0.13, 2.6, 6, 1, true);
+    br.translate(0, 1.3, 0);
+    br.rotateZ(0.55 + rnd() * 0.25);
+    br.rotateY((b / 4) * Math.PI * 2 + rnd());
+    br.translate(0, 3.1, 0);
+    push(br, 0);
   }
-  const out = new THREE.BufferGeometry();
-  out.setAttribute('position', new THREE.BufferAttribute(pos, 3));
-  out.setAttribute('color', new THREE.BufferAttribute(col, 3));
-  return out;
+  // Cœur du houppier : volume opaque plus sombre qui comble les trous entre les cartes (sinon effet pointillé).
+  const core = new THREE.IcosahedronGeometry(1, 2);
+  core.scale(2.3, 1.45, 2.3);
+  core.translate(0, 5.4, 0);
+  leafRep = 3; uvOff[0] = 0.3; uvOff[1] = 0.7;
+  push(core, 2);
+  // Houppier : cartes de feuillage (deux plans croisés par grappe).
+  for (let c = 0; c < 110; c++) {
+    let x = 0, y = 0, z = 0;
+    do { x = rnd() * 2 - 1; y = rnd() * 2 - 1; z = rnd() * 2 - 1; } while (x * x + y * y + z * z > 1);
+    const size = 1.6 + rnd() * 0.8;
+    leafRep = size / 0.45; // feuillage plus fin et plus dense (moins d'effet « pixels » de loin)
+    uvOff[0] = rnd(); uvOff[1] = rnd();
+    for (const rot of [0, Math.PI / 2]) {
+      const q = new THREE.PlaneGeometry(size, size);
+      q.rotateY(rot);
+      q.rotateX((rnd() - 0.5) * 1.2);
+      q.rotateY(rnd() * Math.PI * 2);
+      q.translate(x * 2.9, 5.4 + y * 1.9, z * 2.9);
+      push(q, 1);
+    }
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.setAttribute('normal', new THREE.Float32BufferAttribute(nrm, 3));
+  g.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  g.setAttribute('part', new THREE.Float32BufferAttribute(part, 1));
+  g.setAttribute('cuv', new THREE.Float32BufferAttribute(cuv, 2));
+  g.computeBoundingSphere();
+  return g;
 }
 
 export function createTreeMaterial(): THREE.MeshStandardNodeMaterial {
-  const m = new THREE.MeshStandardNodeMaterial({ vertexColors: true, roughness: 0.92 });
-  // Variation de teinte par instance + bruit de feuillage.
-  const leaf = mx_noise_float(positionWorld.mul(1.8)).mul(0.18).add(1);
-  m.colorNode = vec4(vertexColor().rgb.mul(leaf), 1);
+  const m = new THREE.MeshStandardNodeMaterial({ side: THREE.DoubleSide });
+  const part = attribute('part', 'float');
+  const isLeaf = step(0.5, part);
+  const isCore = step(1.5, part);
+  const bark = texture(tex('bark', 'color'), uv()).rgb;
+  // Feuillage procédural : touffes organiques par bruit (pas de motif répété de l'atlas de feuilles).
+  const lu = uv();
+  const n1 = mx_noise_float(vec3(lu.mul(1.4), 3.1)), n2 = mx_noise_float(vec3(lu.mul(3.6), 7.7));
+  // Bords des cartes arrondis : plus de silhouettes carrées.
+  const edge = smoothstep(0.25, 0.5, length(attribute('cuv', 'vec2').sub(0.5)));
+  const foliage = n1.mul(0.65).add(n2.mul(0.35)).sub(edge.mul(0.9));
+  // Variation de teinte par arbre et par grappe (saison, exposition).
+  const tint = mx_noise_float(positionWorld.mul(0.35)).mul(0.18).add(1);
+  // Occlusion approximative : le bas et l'intérieur du houppier sont plus sombres.
+  const crownAO = smoothstep(3.2, 7.2, positionLocal.y).mul(0.45).add(0.55);
+  const green = mix(vec3(0.13, 0.22, 0.06), vec3(0.34, 0.46, 0.14), n2.mul(0.5).add(0.5).add(n1.mul(0.3)).clamp(0, 1));
+  const leafCol = green.mul(tint).mul(crownAO).mul(mix(float(1), float(0.4), isCore));
+  m.colorNode = vec4(mix(bark, leafCol, isLeaf), 1);
+  m.roughnessNode = mix(float(0.9), float(0.75), isLeaf);
+  // Découpe : plus couvrante au loin (le houppier reste plein, sans pointillés).
+  const thr = mix(float(0.02), float(-0.25), smoothstep(8, 60, camDist()));
+  m.maskNode = nearMask().and(isLeaf.lessThan(0.5).or(isCore.greaterThan(0.5)).or(foliage.greaterThan(thr)));
   return m;
 }
 

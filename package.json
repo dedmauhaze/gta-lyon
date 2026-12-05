@@ -8,7 +8,8 @@
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
-    "bake": "node --experimental-transform-types scripts/bake.ts"
+    "bake": "node --experimental-transform-types scripts/bake.ts",
+    "photomesh-index": "node --experimental-transform-types scripts/photomesh-index.ts"
   },
   "dependencies": {
     "@dimforge/rapier3d-compat": "^0.21.0",

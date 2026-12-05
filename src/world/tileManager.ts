@@ -4,9 +4,13 @@ import { FAR_RADIUS, NEAR_RADIUS, WORLD_BOUNDS } from '../config.ts';
 import { lonLatToLocal, tileKey, tileOf } from '../geo.ts';
 import type { BuiltTile, GeomArrays } from './buildTypes.ts';
 import type { WorkerRequest, WorkerResponse } from './tileWorker.ts';
+import { createParkedCarMaterial, createPropGeometries, createPropMaterials } from '../render/props.ts';
+
+/** Type de mobilier « voiture garée » (PROP.car côté construction). */
+const CAR_TYPE = 4;
 import {
   createBuildingMaterial, createRailMaterial, createRoadMaterial, createTerrainMaterial, createTreeGeometry,
-  createTreeMaterial, createWaterMaterial,
+  createTreeMaterial, createWaterMaterial, hybrid,
 } from '../render/materials.ts';
 
 type Lod = 'near' | 'far';
@@ -27,6 +31,10 @@ const [minWX, maxWZ] = lonLatToLocal(WORLD_BOUNDS.west, WORLD_BOUNDS.south);
 const [maxWX, minWZ] = lonLatToLocal(WORLD_BOUNDS.east, WORLD_BOUNDS.north);
 const [minTI, minTJ] = tileOf(minWX, minWZ);
 const [maxTI, maxTJ] = tileOf(maxWX, maxWZ);
+
+/** Maillages remplacés par le photomaillage quand il est actif. */
+/** (Vide : en mode hybride, chaque matériau masque lui-même sa partie lointaine.) */
+const PROCEDURAL = new Set<string>();
 
 function toGeometry(g: GeomArrays): THREE.BufferGeometry {
   const geo = new THREE.BufferGeometry();
@@ -61,9 +69,14 @@ export class TileManager {
   private readonly railMat = createRailMaterial();
   private readonly treeGeo = createTreeGeometry();
   private readonly treeMat = createTreeMaterial();
+  private readonly propGeos = createPropGeometries();
+  private readonly propMats = createPropMaterials();
+  private readonly carMat = createParkedCarMaterial();
   /** Appelé quand une tuile change (minicarte, apparition). */
   onTileChange: (() => void) | null = null;
   errors = 0;
+  /** Photomaillage actif : la géométrie procédurale (relief, bâtiments, routes, arbres) est masquée, les collisions restent. */
+  private photo = false;
 
   constructor(private world: RAPIER.World, private rapier: typeof RAPIER, private anisotropy: number) {
     this.root.name = 'city';
@@ -183,7 +196,15 @@ export class TileManager {
       texture.wrapS = texture.wrapT = THREE.ClampToEdgeWrapping;
       texture.needsUpdate = true;
     }
-    const terrainMat = createTerrainMaterial(texture);
+    let maskTex: THREE.DataTexture | null = null;
+    if (data.waterMask) {
+      maskTex = new THREE.DataTexture(data.waterMask, 512, 512, THREE.RedFormat, THREE.UnsignedByteType);
+      maskTex.magFilter = maskTex.minFilter = THREE.LinearFilter;
+      maskTex.wrapS = maskTex.wrapT = THREE.ClampToEdgeWrapping;
+      maskTex.needsUpdate = true;
+    }
+    const terrainMat = createTerrainMaterial(texture, maskTex);
+    if (maskTex) terrainMat.userData.mask = maskTex;
     const terrain = new THREE.Mesh(toGeometry(data.terrain), terrainMat);
     terrain.receiveShadow = true;
     terrain.name = 'terrain';
@@ -205,6 +226,7 @@ export class TileManager {
     if (data.rails) {
       const m = new THREE.Mesh(toGeometry(data.rails), this.railMat);
       m.receiveShadow = true;
+      m.name = 'rails';
       group.add(m);
     }
     if (data.water) {
@@ -228,7 +250,35 @@ export class TileManager {
       inst.castShadow = true;
       inst.receiveShadow = true;
       inst.computeBoundingSphere();
+      inst.name = 'trees';
       group.add(inst);
+    }
+
+    // Mobilier urbain : un InstancedMesh par type.
+    const nProps = data.props.length / 5;
+    if (nProps) {
+      const counts = [0, 0, 0, 0, 0];
+      for (let k = 0; k < nProps; k++) counts[data.props[k * 5 + 4]]++;
+      const mtx = new THREE.Matrix4(), q = new THREE.Quaternion(), one = new THREE.Vector3(1, 1, 1), p = new THREE.Vector3();
+      const up = new THREE.Vector3(0, 1, 0);
+      this.propGeos.forEach((geo, type) => {
+        if (!counts[type]) return;
+        const inst = new THREE.InstancedMesh(geo, type === CAR_TYPE ? this.carMat : this.propMats, counts[type]);
+        let n = 0;
+        for (let k = 0; k < nProps; k++) {
+          const o = k * 5;
+          if (data.props[o + 4] !== type) continue;
+          q.setFromAxisAngle(up, data.props[o + 3]);
+          p.set(data.props[o], data.props[o + 1], data.props[o + 2]);
+          inst.setMatrixAt(n, mtx.compose(p, q, one));
+          n++;
+        }
+        inst.castShadow = type !== 1;
+        inst.receiveShadow = true;
+        inst.computeBoundingSphere();
+        inst.name = 'props';
+        group.add(inst);
+      });
     }
 
     let collider: RAPIER.Collider | null = null;
@@ -238,6 +288,7 @@ export class TileManager {
       collider = this.world.createCollider(desc);
     }
 
+    this.applyPhoto(group);
     this.root.add(group);
     this.tiles.set(data.key, { key: data.key, i: data.i, j: data.j, lod: data.lod, group, terrainMat, texture, collider, data });
   }
@@ -249,6 +300,8 @@ export class TileManager {
       const m = t.group.getObjectByName(name) as THREE.Mesh | undefined;
       if (m) { m.geometry.dispose(); t.group.remove(m); }
     }
+    // Mobilier (géométries partagées : on ne libère que les instances).
+    for (const o of t.group.children.filter((c) => c.name === 'props')) { (o as THREE.InstancedMesh).dispose(); t.group.remove(o); }
     t.lod = 'far';
   }
 
@@ -259,10 +312,37 @@ export class TileManager {
       if ((o as THREE.Mesh).isMesh && !(o as THREE.InstancedMesh).isInstancedMesh) (o as THREE.Mesh).geometry.dispose();
       if ((o as THREE.InstancedMesh).isInstancedMesh) (o as THREE.InstancedMesh).dispose();
     });
+    (t.terrainMat.userData.mask as THREE.Texture | undefined)?.dispose();
     t.terrainMat.dispose();
     t.texture?.dispose();
     (t.data.ortho as ImageBitmap | null)?.close?.();
     if (t.collider) this.world.removeCollider(t.collider, false);
+  }
+
+  /** Bascule rendu photoréaliste (photomaillage) / procédural. */
+  setPhotoMode(on: boolean) {
+    this.photo = on;
+    hybrid.value = on ? 1 : 0;
+    for (const t of this.tiles.values()) this.applyPhoto(t.group);
+  }
+
+  private applyPhoto(group: THREE.Group) {
+    for (const o of group.children) if (PROCEDURAL.has(o.name)) o.visible = !this.photo;
+  }
+
+  /** Points de chaussée (x, y, z) dans un rayon donné, pour recaler le photomaillage. */
+  roadSamples(x: number, z: number, radius: number, max: number): number[][] {
+    const out: number[][] = [];
+    for (const t of this.tiles.values()) {
+      if (t.lod !== 'near') continue;
+      const s = t.data.spawns;
+      for (let k = 0; k < s.length; k += 4) {
+        if ((s[k] - x) ** 2 + (s[k + 2] - z) ** 2 < radius * radius) out.push([s[k], s[k + 1], s[k + 2]]);
+      }
+    }
+    // Sous-échantillonnage régulier.
+    const step = Math.max(1, Math.floor(out.length / max));
+    return out.filter((_, k) => k % step === 0).slice(0, max);
   }
 
   /** Point de route le plus proche (pour faire apparaître le véhicule). */
