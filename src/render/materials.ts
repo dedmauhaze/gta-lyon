@@ -276,7 +276,21 @@ export function createRoadMaterial(): THREE.MeshStandardNodeMaterial {
   const vertical = float(1).sub(step(0.5, abs(normalWorld.y)));
   const uvV = vertUV.div(2.4);
   const tC = mix(texture(tex('cobble', 'color'), uvC).rgb, texture(tex('ashlar', 'color'), uvV).rgb, vertical);
-  const asphalt = tA.mul(0.75).mul(n1.mul(0.3).add(0.85)).mul(n2.mul(0.1).add(0.95));
+  const asphaltBase = tA.mul(0.75).mul(n1.mul(0.3).add(0.85)).mul(n2.mul(0.1).add(0.95));
+  // Reprises d'enrobé (rectangles plus sombres), tampons de regard en fonte et grilles d'avaloir.
+  const patchN = mx_noise_float(vec3(floor(p.div(vec2(3.0, 6.0))).mul(0.37), 9)).mul(0.5).add(0.5);
+  const patch = step(0.72, patchN).mul(isAsphalt).mul(float(1).sub(isZebra));
+  const mhAlong = fract(along.div(37.0)).sub(0.5).mul(37.0);
+  const mhLat = lateral.sub(roadW.mul(0.22));
+  const mhR = length(vec2(mhAlong, mhLat));
+  const manhole = step(mhR, 0.33).mul(isAsphalt).mul(step(5.0, roadW));
+  const mhRing = band(mhR, 0.28, 0.33, aw.add(0.005));
+  const mhGrid = band(fract(mhAlong.mul(6.0)), 0.0, 0.5, aw.mul(6)).mul(0.25).add(0.75);
+  const gratD = vec2(fract(along.div(23.0)).sub(0.5).mul(23.0), abs(lateral).sub(roadW.mul(0.5).sub(0.35)));
+  const grate = step(abs(gratD.x), 0.45).mul(step(abs(gratD.y), 0.2)).mul(isAsphalt).mul(step(cls, 5.5));
+  const iron = vec3(0.075, 0.07, 0.065);
+  const asphalt = mix(mix(asphaltBase.mul(mix(float(1), float(0.72), patch)), iron.mul(mhGrid).mul(float(1).add(mhRing.mul(0.6))), manhole),
+    iron.mul(band(fract(gratD.x.mul(5.0)), 0.0, 0.55, aw.mul(5)).mul(0.6).add(0.4)), grate);
 
   // Marquages.
   const marked = step(cls, 5.5).mul(step(5.4, roadW));
