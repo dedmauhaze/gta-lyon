@@ -232,6 +232,7 @@ async function main() {
         steps++;
       }
       if (steps === 4) acc = 0;
+      if (steps > 0 && car.recoverIfUnderground(RAPIER)) console.info('[voiture] remontée au-dessus du sol', pos.x.toFixed(1), pos.z.toFixed(1));
       // Chute hors du monde ou voiture retournée : on replace.
       if (pos.y < -50) spawn(pos);
       flippedFor = car.isFlipped() && Math.abs(car.speed) < 2 ? flippedFor + dt : 0;
