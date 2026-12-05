@@ -187,7 +187,7 @@ export class BigMap {
     }
     const g = this.ctx;
     g.setTransform(dpr, 0, 0, dpr, 0, 0);
-    g.fillStyle = z >= DETAIL_ZOOM ? '#2a3036' : '#1b1f24';
+    g.fillStyle = this.zoom >= DETAIL_ZOOM ? '#2a3036' : '#1b1f24';
     g.fillRect(0, 0, w, h);
     const z = this.zoom;
     const sx = (x: number) => (x - this.cx) * z + w / 2, sy = (v: number) => (v - this.cz) * z + h / 2;
