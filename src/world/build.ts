@@ -1062,14 +1062,19 @@ export function buildRails(trams: number[][], g: HeightGrid): GeomArrays | null 
 }
 
 /** Arbres : position au sol + échelle. */
-export function buildTrees(trees: number[], g: HeightGrid): Float32Array {
+export function buildTrees(trees: number[], g: HeightGrid, roads: RoadData[] = []): Float32Array {
   const out = new Float32Array((trees.length / 2) * 4);
-  for (let k = 0, o = 0; k < trees.length; k += 2, o += 4) {
+  // Arbres OSM mal placés (terre-plein mal cartographié, voie élargie) : jamais sur la chaussée.
+  const onRoad = carriagewayIndex(roads);
+  let o = 0;
+  for (let k = 0; k < trees.length; k += 2) {
     const x = trees[k], z = trees[k + 1];
+    if (onRoad(x, z, 0.4)) continue;
     out[o] = x; out[o + 1] = sampleHeight(g, x, z); out[o + 2] = z;
     out[o + 3] = 0.75 + hash01(Math.round(x * 7919 + z * 104729)) * 0.6;
+    o += 4;
   }
-  return out;
+  return out.slice(0, o);
 }
 
 /** Accumulateur de triangles de collision. */
@@ -1124,21 +1129,23 @@ function buildingIndex(list: BuildingData[], cell = 16) {
 function carriagewayIndex(roads: RoadData[], cell = 10) {
   const segs: number[] = [];
   const map = new Map<string, number[]>();
-  for (const r of roads) {
-    if (r.c > ROAD_CLASS.service) continue;
+  roads.forEach((r, ri) => {
+    if (r.c > ROAD_CLASS.service) return;
     for (let k = 2; k < r.pts.length; k += 2) {
       const ax = r.pts[k - 2], az = r.pts[k - 1], bx = r.pts[k], bz = r.pts[k + 1], hw = r.w / 2;
       const id = segs.length;
-      segs.push(ax, az, bx, bz, hw);
+      segs.push(ax, az, bx, bz, hw, ri);
       for (let cx = Math.floor((Math.min(ax, bx) - hw) / cell); cx <= Math.floor((Math.max(ax, bx) + hw) / cell); cx++)
         for (let cz = Math.floor((Math.min(az, bz) - hw) / cell); cz <= Math.floor((Math.max(az, bz) + hw) / cell); cz++) {
           const key = cx + ',' + cz;
           (map.get(key) ?? map.set(key, []).get(key)!).push(id);
         }
     }
-  }
-  return (x: number, z: number, margin: number) => {
+  });
+  /** Sur une chaussée (hors voie `skip`, pour les voitures garées le long de leur propre rue) ? */
+  return (x: number, z: number, margin: number, skip = -1) => {
     for (const id of map.get(Math.floor(x / cell) + ',' + Math.floor(z / cell)) ?? []) {
+      if (segs[id + 5] === skip) continue;
       const ax = segs[id], az = segs[id + 1], dx = segs[id + 2] - ax, dz = segs[id + 3] - az;
       const t = Math.max(0, Math.min(1, ((x - ax) * dx + (z - az) * dz) / (dx * dx + dz * dz || 1)));
       if (Math.hypot(ax + dx * t - x, az + dz * t - z) < segs[id + 4] + margin) return true;
@@ -1148,14 +1155,20 @@ function carriagewayIndex(roads: RoadData[], cell = 10) {
 }
 
 /** Instances [x, y, z, cap, type] × n. */
-export function buildProps(roads: RoadData[], buildings: BuildingData[], g: HeightGrid, collider: ColliderAcc | null = null): Float32Array {
+export function buildProps(roads: RoadData[], buildings: BuildingData[], g: HeightGrid, collider: ColliderAcc | null = null,
+  bounds?: { minX: number; maxX: number; minZ: number; maxZ: number }): Float32Array {
   const out: number[] = [];
   const inBuilding = buildingIndex(buildings);
   const onRoad = carriagewayIndex(roads);
+  let own = -1; // voie en cours (voitures garées : seule chaussée autorisée)
   const put = (x: number, z: number, yaw: number, type: number) => {
     if (inBuilding(x, z)) return;
-    // Mobilier : jamais sur une chaussée (carrefours, voie voisine qui croise le trottoir…).
-    if (type !== PROP.car && onRoad(x, z, 0.1)) return;
+    // Près du bord de la tuile : les voies voisines (découpées dans l'autre tuile) sont inconnues ici.
+    const E = 4;
+    if (bounds && (x < bounds.minX + E || x >= bounds.maxX - E || z < bounds.minZ + E || z >= bounds.maxZ - E)) return;
+    // Mobilier : jamais sur une chaussée (carrefours, voie voisine qui croise le trottoir…) ;
+    // voitures garées : jamais sur une autre voie que la leur.
+    if (type === PROP.car ? onRoad(x, z, 1.0, own) : onRoad(x, z, 0.1)) return;
     out.push(x, sampleHeight(g, x, z), z, yaw, type);
   };
   // Carrefours : sommets partagés par au moins deux voies principales (jusqu'aux rues tertiaires).
@@ -1190,6 +1203,7 @@ export function buildProps(roads: RoadData[], buildings: BuildingData[], g: Heig
   };
   roads.forEach((r, ri) => {
     if (r.b || r.c < ROAD_CLASS.primary || r.c > ROAD_CLASS.residential) return;
+    own = ri;
     const p = r.pts;
     const off = r.w / 2 + 0.55; // en bord de trottoir, côté chaussée
     const lampStep = r.c <= ROAD_CLASS.secondary ? 24 : 30;
