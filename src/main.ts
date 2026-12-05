@@ -243,6 +243,9 @@ async function main() {
       const fwd = new THREE.Vector3(0, 0, 1).applyQuaternion(q);
       minimap.draw(p.x, p.z, Math.atan2(fwd.x, fwd.z));
       bigmap.setPlayer(p.x, p.z, Math.atan2(fwd.x, fwd.z));
+      if (bigmap.updateRoute(dt)) toast('Destination atteinte');
+      minimap.route = bigmap.route;
+      minimap.waypoint = bigmap.waypoint;
       bigmap.draw();
       const st = tiles.stats();
       infoEl.textContent = `${Math.round(fps)} i/s · ${r.backendName}\n` +

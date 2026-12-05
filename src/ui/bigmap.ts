@@ -1,5 +1,6 @@
 import { TILE_SIZE } from '../config.ts';
 import type { TileData } from '../data/types.ts';
+import { Router } from './router.ts';
 
 /** Échelle des images pré-rendues (px par mètre) ; au-delà de DETAIL_ZOOM on redessine en vectoriel. */
 const BASE_PX_PER_M = 0.35;
@@ -32,6 +33,13 @@ export class BigMap {
   private dirty = true;
   private pointers = new Map<number, { x: number; y: number }>();
   private pinch = 0;
+  private downAt: { x: number; y: number } | null = null;
+  readonly router = new Router();
+  /** Repère placé par le joueur et itinéraire calculé jusqu'à lui. */
+  waypoint: { x: number; z: number } | null = null;
+  route: number[] | null = null;
+  private routeAge = 0;
+  private clearBtn!: HTMLButtonElement;
 
   constructor(parent: HTMLElement) {
     this.root = document.createElement('div');
@@ -41,7 +49,7 @@ export class BigMap {
     this.root.setAttribute('aria-label', 'Carte de Lyon');
     this.root.innerHTML = `
       <canvas></canvas>
-      <div class="bm-top"><b>LYON</b><span>Glisser pour déplacer · molette pour zoomer · <kbd>Tab</kbd> ou <kbd>Échap</kbd> pour fermer</span></div>
+      <div class="bm-top"><b>LYON</b><span>Cliquer pour placer un repère · glisser pour déplacer · molette pour zoomer · <kbd>Tab</kbd> ou <kbd>Échap</kbd> pour fermer</span></div>
       <div class="bm-zoom">
         <button type="button" data-z="1.5" aria-label="Zoomer">+</button>
         <button type="button" data-z="0.667" aria-label="Dézoomer">−</button>
@@ -50,12 +58,15 @@ export class BigMap {
       <div class="bm-legend"><i style="background:#f2d27a"></i>Grands axes <i style="background:#d8dbde"></i>Rues
         <i style="background:#2f6a8f"></i>Fleuves <i style="background:#5f6872"></i>Bâtiments</div>
       <button type="button" class="bm-close" aria-label="Fermer la carte">✕</button>
+      <button type="button" class="bm-clear" hidden>Retirer le repère</button>
       <p class="bm-status" hidden>Chargement de la carte…</p>`;
     parent.appendChild(this.root);
     this.canvas = this.root.querySelector('canvas')!;
     this.ctx = this.canvas.getContext('2d')!;
 
     this.root.querySelector('.bm-close')!.addEventListener('click', () => this.toggle(false));
+    this.clearBtn = this.root.querySelector('.bm-clear')!;
+    this.clearBtn.addEventListener('click', () => this.setWaypoint(null));
     this.root.querySelectorAll<HTMLButtonElement>('.bm-zoom button').forEach((b) => b.addEventListener('click', () => {
       if (b.dataset.c !== undefined) { this.cx = this.player.x; this.cz = this.player.z; this.dirty = true; }
       else this.zoomAt(Number(b.dataset.z), this.canvas.clientWidth / 2, this.canvas.clientHeight / 2);
@@ -68,6 +79,7 @@ export class BigMap {
       this.canvas.setPointerCapture(e.pointerId);
       this.pointers.set(e.pointerId, { x: e.offsetX, y: e.offsetY });
       this.pinch = 0;
+      this.downAt = this.pointers.size === 1 ? { x: e.offsetX, y: e.offsetY } : null;
     });
     this.canvas.addEventListener('pointermove', (e) => {
       const prev = this.pointers.get(e.pointerId);
@@ -86,7 +98,18 @@ export class BigMap {
       }
     });
     const up = (e: PointerEvent) => { this.pointers.delete(e.pointerId); this.pinch = 0; };
-    this.canvas.addEventListener('pointerup', up);
+    this.canvas.addEventListener('pointerup', (e) => {
+      // Clic sans glisser : place le repère (ou le retire si on clique dessus).
+      if (this.downAt && this.pointers.size === 1 && Math.hypot(e.offsetX - this.downAt.x, e.offsetY - this.downAt.y) < 6) {
+        const w = this.canvas.clientWidth, h = this.canvas.clientHeight;
+        const x = this.cx + (e.offsetX - w / 2) / this.zoom, z = this.cz + (e.offsetY - h / 2) / this.zoom;
+        const wp = this.waypoint;
+        if (wp && Math.hypot((wp.x - x) * this.zoom, (wp.z - z) * this.zoom) < 16) this.setWaypoint(null);
+        else this.setWaypoint({ x, z });
+      }
+      this.downAt = null;
+      up(e);
+    });
     this.canvas.addEventListener('pointercancel', up);
     addEventListener('resize', () => { this.dirty = true; });
   }
@@ -99,6 +122,58 @@ export class BigMap {
       this.dirty = true;
       void this.load();
     }
+  }
+
+  setWaypoint(wp: { x: number; z: number } | null) {
+    this.waypoint = wp;
+    this.route = null;
+    this.routeAge = Infinity;
+    this.clearBtn.hidden = !wp;
+    this.dirty = true;
+    if (wp) {
+      this.updateRoute(0);
+      if (this.router.ready && !this.route) {
+        // Point hors du réseau connu (zone non encore précalculée, fleuve…) : on le signale et on le retire.
+        this.waypoint = null;
+        this.clearBtn.hidden = true;
+        const st = this.root.querySelector<HTMLElement>('.bm-status')!;
+        st.textContent = 'Aucune route connue près de ce point';
+        st.hidden = false;
+        setTimeout(() => { if (st.textContent === 'Aucune route connue près de ce point') st.hidden = true; }, 2500);
+      }
+    }
+  }
+
+  /**
+   * Recalcule l'itinéraire si besoin (au plus toutes les 1,5 s, ou dès qu'on s'en écarte).
+   * Renvoie true quand la destination est atteinte.
+   */
+  updateRoute(dt: number): boolean {
+    const wp = this.waypoint;
+    if (!wp) return false;
+    const { x, z } = this.player;
+    if (Math.hypot(wp.x - x, wp.z - z) < 20) { this.setWaypoint(null); return true; }
+    this.routeAge += dt;
+    if (!this.router.ready) return false;
+    // Écart au tracé (hors premier segment, qui part toujours de la voiture).
+    const off = this.route && this.route.length >= 6 ? distToPolyline(this.route.slice(2), x, z) : Infinity;
+    if (off > 25 || (this.routeAge > 1.5 && off > 6)) {
+      this.routeAge = 0;
+      const r = this.router.route(x, z, wp.x, wp.z);
+      this.route = r ? [x, z, ...r, wp.x, wp.z] : null;
+      this.dirty = true;
+    } else if (this.route) {
+      // On rogne le début du tracé au fil de l'avancée : les points dépassés disparaissent.
+      const r = this.route;
+      while (r.length >= 6) {
+        const ax = r[2], az = r[3], dx = r[4] - ax, dz = r[5] - az, l2 = dx * dx + dz * dz || 1;
+        const t = ((x - ax) * dx + (z - az) * dz) / l2;
+        if (t <= 0 || Math.hypot(x - ax - dx * Math.min(t, 1), z - az - dz * Math.min(t, 1)) > 15) break;
+        r.splice(2, 2);
+      }
+      r[0] = x; r[1] = z;
+    }
+    return false;
   }
 
   setPlayer(x: number, z: number, heading: number) {
@@ -129,6 +204,7 @@ export class BigMap {
         await Promise.all(names.map(async (n) => {
           try {
             const data: TileData = await (await fetch(`/tiles/osm/${n}.json`)).json();
+            this.router.addTile(data);
             this.tiles.push({ i: data.i, j: data.j, data, img: this.renderTile(data) });
             this.dirty = true;
           } catch { /* tuile illisible : ignorée */ }
@@ -219,6 +295,17 @@ export class BigMap {
       g.strokeText(name.toUpperCase(), px, py);
       g.fillText(name.toUpperCase(), px, py);
     }
+    // Itinéraire et repère (violet, comme les GPS de jeux en monde ouvert).
+    if (this.route) {
+      g.lineCap = 'round'; g.lineJoin = 'round';
+      g.strokeStyle = 'rgba(0,0,0,0.5)'; g.lineWidth = 8;
+      g.beginPath();
+      for (let k = 0; k < this.route.length; k += 2) (k ? g.lineTo : g.moveTo).call(g, sx(this.route[k]), sy(this.route[k + 1]));
+      g.stroke();
+      g.strokeStyle = '#c45cff'; g.lineWidth = 5;
+      g.stroke();
+    }
+    if (this.waypoint) drawPin(g, sx(this.waypoint.x), sy(this.waypoint.z));
     // Joueur : flèche orientée selon le cap (nord en haut, +z vers le bas de l'écran).
     const px = sx(this.player.x), py = sy(this.player.z);
     g.save();
@@ -244,4 +331,34 @@ export class BigMap {
     g.textAlign = 'left';
     g.fillText(meters >= 1000 ? `${meters / 1000} km` : `${meters} m`, 24, h - 34);
   }
+}
+
+/** Distance d'un point à une polyligne [x0, z0, x1, z1, ...] (premiers 40 segments). */
+function distToPolyline(p: number[], x: number, z: number): number {
+  let best = Infinity;
+  for (let k = 2; k < Math.min(p.length, 82); k += 2) {
+    const ax = p[k - 2], az = p[k - 1], dx = p[k] - ax, dz = p[k + 1] - az;
+    const l2 = dx * dx + dz * dz || 1;
+    const t = Math.max(0, Math.min(1, ((x - ax) * dx + (z - az) * dz) / l2));
+    best = Math.min(best, Math.hypot(x - ax - dx * t, z - az - dz * t));
+  }
+  return best;
+}
+
+/** Épingle de destination. */
+export function drawPin(g: CanvasRenderingContext2D, x: number, y: number, r = 9) {
+  g.save();
+  g.translate(x, y);
+  g.fillStyle = '#c45cff';
+  g.strokeStyle = '#fff';
+  g.lineWidth = 2;
+  g.beginPath();
+  g.moveTo(0, 0);
+  g.bezierCurveTo(-r * 0.2, -r * 0.8, -r, -r * 1.2, -r, -r * 1.9);
+  g.arc(0, -r * 1.9, r, Math.PI, 0);
+  g.bezierCurveTo(r, -r * 1.2, r * 0.2, -r * 0.8, 0, 0);
+  g.fill(); g.stroke();
+  g.fillStyle = '#fff';
+  g.beginPath(); g.arc(0, -r * 1.9, r * 0.38, 0, Math.PI * 2); g.fill();
+  g.restore();
 }

@@ -1,5 +1,6 @@
 import { TILE_SIZE } from '../config.ts';
 import type { BuiltTile } from '../world/buildTypes.ts';
+import { drawPin } from './bigmap.ts';
 
 const PX_PER_M = 0.6;
 
@@ -8,6 +9,9 @@ export class Minimap {
   private ctx: CanvasRenderingContext2D;
   private tiles = new Map<string, { i: number; j: number; img: HTMLCanvasElement }>();
   private size: number;
+  /** Itinéraire GPS [x0, z0, ...] et destination, en coordonnées monde. */
+  route: number[] | null = null;
+  waypoint: { x: number; z: number } | null = null;
 
   constructor(canvas: HTMLCanvasElement, private viewRadius = 260) {
     this.ctx = canvas.getContext('2d')!;
@@ -72,7 +76,27 @@ export class Minimap {
       const dx = (t.i * TILE_SIZE - x) * PX_PER_M, dz = (t.j * TILE_SIZE - z) * PX_PER_M;
       g.drawImage(t.img, dx, dz);
     }
+    if (this.route) {
+      g.lineCap = 'round'; g.lineJoin = 'round';
+      g.strokeStyle = '#c45cff';
+      g.lineWidth = 7 / scale;
+      g.beginPath();
+      for (let k = 0; k < this.route.length; k += 2) {
+        const rx = (this.route[k] - x) * PX_PER_M, rz = (this.route[k + 1] - z) * PX_PER_M;
+        (k ? g.lineTo : g.moveTo).call(g, rx, rz);
+      }
+      g.stroke();
+    }
     g.restore();
+    // Destination : sur la minicarte, ou épinglée au bord si elle est hors champ.
+    if (this.waypoint) {
+      const ang = Math.PI + heading;
+      const dx = (this.waypoint.x - x) * PX_PER_M * scale, dz = (this.waypoint.z - z) * PX_PER_M * scale;
+      let px = dx * Math.cos(ang) - dz * Math.sin(ang), py = dx * Math.sin(ang) + dz * Math.cos(ang);
+      const d = Math.hypot(px, py), lim = half - 16;
+      if (d > lim) { px *= lim / d; py *= lim / d; }
+      drawPin(g, half + px, half + py, 7);
+    }
     // Repère du joueur.
     g.save();
     g.translate(half, half);
