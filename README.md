@@ -73,3 +73,9 @@ sont servies en priorité par le site.
 - Photomaillage 3D 2023 © Métropole de Lyon, Licence Ouverte 2.0 — https://data.grandlyon.com
 - Bibliothèques : Three.js (MIT), Rapier (Apache-2.0).
 - Aucun asset propriétaire : véhicule, arbres et matériaux du rendu procédural sont générés procéduralement.
+
+## Crédits des assets
+
+- Voiture : « Car Concept », Eric Chadwick / Darmstadt Graphics Group GmbH (2024), CC BY 4.0 — d'après un modèle du domaine public de Unity Fan ; source : KhronosGroup/glTF-Sample-Assets. Logos retirés, textures recompressées (`public/models/car.glb`).
+- Textures de matériaux : ambientCG (CC0).
+- Données : © contributeurs OpenStreetMap (ODbL), IGN (Licence Ouverte Etalab), Métropole de Lyon (Licence Ouverte).

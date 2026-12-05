@@ -74,6 +74,7 @@ async function main() {
 
   const input = new Input();
   const car = new Car(world, RAPIER, r.scene);
+  void car.loadModel("/models/car.glb", r.scene);
   car.place(START.x, 200, START.z, 0);
   car.setFrozen(true);
   const cam = new ChaseCamera(r.camera, canvas, world, RAPIER);

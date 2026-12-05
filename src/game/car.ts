@@ -1,12 +1,15 @@
 import * as THREE from 'three/webgpu';
 import type RAPIER from '@dimforge/rapier3d-compat';
 import type { Input } from './input.ts';
+import { loadCarModel } from './carModel.ts';
 
-const WHEEL_RADIUS = 0.34;
+const WHEEL_RADIUS = 0.366;
 const REST = 0.32;
+/** Longueur de suspension typique au repos (calage vertical du modèle détaillé). */
+const RIDE = 0.28;
 const WHEELS: [number, number, number][] = [
-  [0.8, 0, 1.36], [-0.8, 0, 1.36], // avant (z+ = avant)
-  [0.8, 0, -1.34], [-0.8, 0, -1.34],
+  [0.92, 0, 1.36], [-0.92, 0, 1.36], // avant (z+ = avant)
+  [0.92, 0, -1.34], [-0.92, 0, -1.34],
 ];
 const MASS = 1350;
 const MAX_FORCE = 9000;
@@ -206,7 +209,7 @@ export function buildCarVisual(paint = 0x2a4c7a): CarVisual {
 export class Car {
   readonly body: RAPIER.RigidBody;
   readonly controller: RAPIER.DynamicRayCastVehicleController;
-  readonly visual: CarVisual;
+  visual: CarVisual;
   private steer = 0;
   speed = 0; // m/s, signé
   rpm = 900;
@@ -237,6 +240,18 @@ export class Car {
 
     this.visual = buildCarVisual();
     scene.add(this.visual.root);
+  }
+
+  /** Remplace le modèle procédural par le modèle détaillé dès qu'il est chargé (repli silencieux sinon). */
+  async loadModel(url: string, scene: THREE.Scene) {
+    try {
+      const v = await loadCarModel(url, WHEELS, -RIDE);
+      scene.remove(this.visual.root);
+      this.visual = v;
+      scene.add(v.root);
+    } catch (err) {
+      console.warn('[voiture] modèle détaillé indisponible, modèle procédural conservé', err);
+    }
   }
 
   /** Place la voiture (cap en radians, 0 = +z). */
