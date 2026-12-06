@@ -162,7 +162,9 @@ export function raiseBanks(g: HeightGrid, water: WaterBody[], roads: RoadData[],
     }
     if (ref <= h[k] || ref - h[k] > 9) continue;
     const x = g.minX + c * g.step, z = g.minZ + r * g.step;
-    if (ref - h[k] > 1.5 && low.some((rd) => distToPolyline(x, z, rd.pts) < rd.w / 2 + 1.5)) continue;
+    // Sous une voie et son trottoir, le sol reste au niveau creusé : relevé, il recouvrirait la chaussée
+    // (quai pavé à la place de la route, voiture « sous le sol »).
+    if (low.some((rd) => distToPolyline(x, z, rd.pts) < rd.w / 2 + (ref - h[k] > 1.5 ? 1.5 : 0) + SIDEWALK + 0.5)) continue;
     h[k] = ref;
   }
   return { ...g, h };
