@@ -2,8 +2,9 @@ import { ShapeUtils, Vector2 } from 'three';
 import { signedArea } from '../data/clip.ts';
 import { hash01 } from '../data/process.ts';
 import { sampleHeight, type HeightGrid } from '../data/terrain.ts';
-import { GREEN, isDrivable, ROAD_CLASS, type BuildingData, type GreenArea, type RoadData, type TileData } from '../data/types.ts';
+import { BARRIER, GREEN, isDrivable, ROAD_CLASS, type BarrierData, type BuildingData, type GreenArea, type RoadData, type TileData } from '../data/types.ts';
 import type { GeomArrays } from './buildTypes.ts';
+import { lonLatToLocal } from '../geo.ts';
 
 /** Accumulateur de géométrie non indexée par faces (normales plates) ou indexée. */
 class Geom {
@@ -171,8 +172,8 @@ export function raiseBanks(g: HeightGrid, water: WaterBody[], roads: RoadData[],
 }
 
 /** Masque du fleuve (M×M, 255 = eau) par balayage de lignes, aligné sur les UV du relief. */
-export function waterMask(water: WaterBody[], minX: number, minZ: number, size: number, M: number): Uint8Array {
-  const out = new Uint8Array(M * M);
+export function waterMask(water: { ring: number[] }[], minX: number, minZ: number, size: number, M: number,
+  value = 255, out = new Uint8Array(M * M)): Uint8Array {
   const px = size / M;
   for (let row = 0; row < M; row++) {
     const z = minZ + (row + 0.5) * px;
@@ -185,10 +186,22 @@ export function waterMask(water: WaterBody[], minX: number, minZ: number, size: 
       xs.sort((a, b) => a - b);
       for (let k = 0; k + 1 < xs.length; k += 2) {
         const c0 = Math.max(0, Math.ceil((xs[k] - minX) / px - 0.5)), c1 = Math.min(M - 1, Math.floor((xs[k + 1] - minX) / px - 0.5));
-        for (let c = c0; c <= c1; c++) out[row * M + c] = 255;
+        for (let c = c0; c <= c1; c++) out[row * M + c] = Math.max(out[row * M + c], value);
       }
     }
   }
+  return out;
+}
+
+/**
+ * Masque des espaces verts OSM (M×M, aligné sur les UV du relief) : 255 pelouses, bois et fourrés (herbe forcée),
+ * 150 parcs et jardins (herbe sauf allées claires, décidé par le shader d'après l'orthophoto).
+ */
+export function greenMask(green: GreenArea[], minX: number, minZ: number, size: number, M: number): Uint8Array | null {
+  if (!green.length) return null;
+  const out = new Uint8Array(M * M);
+  waterMask(green.filter((a) => a.k === GREEN.park).map((a) => ({ ring: a.pts })), minX, minZ, size, M, 150, out);
+  waterMask(green.filter((a) => a.k !== GREEN.park).map((a) => ({ ring: a.pts })), minX, minZ, size, M, 255, out);
   return out;
 }
 
@@ -1529,6 +1542,276 @@ export function buildProps(roads: RoadData[], buildings: BuildingData[], g: Heig
     const before = out.length;
     put(x, z, yaw, PROP.shelter);
     if (collider && out.length > before) colliderBox(collider, x, out[out.length - 4], z, yaw, 2.3, 0.7, 0, 2.6);
+  }
+  return new Float32Array(out);
+}
+
+// ---------------------------------------------------------------------------
+// Clôtures OSM (grilles, murs, haies) et végétation basse des parcs.
+// ---------------------------------------------------------------------------
+
+// Parc de la Tête d'Or : porte des Enfants du Rhône (OSM way 444795114, segment principal de la grille)
+// et groupe « Centauresse et Faune » (A. Courtet, 1849) juste derrière, sur son massif de fleurs ovale.
+const GATE_A = lonLatToLocal(4.8451414, 45.7773245), GATE_B = lonLatToLocal(4.84527, 45.7771652);
+const STATUE = lonLatToLocal(4.8457, 45.7774);
+export const PARK_GATE = {
+  x: (GATE_A[0] + GATE_B[0]) / 2, z: (GATE_A[1] + GATE_B[1]) / 2,
+  /** Axe de la grille (unitaire), de A vers B. */
+  ux: (GATE_B[0] - GATE_A[0]) / Math.hypot(GATE_B[0] - GATE_A[0], GATE_B[1] - GATE_A[1]),
+  uz: (GATE_B[1] - GATE_A[1]) / Math.hypot(GATE_B[0] - GATE_A[0], GATE_B[1] - GATE_A[1]),
+};
+export const PARK_STATUE = { x: STATUE[0], z: STATUE[1], yaw: Math.atan2(PARK_GATE.x - STATUE[0], PARK_GATE.z - STATUE[1]) };
+/** Lieux traités à part (modèle dédié) : pas de clôture générique dans ce rayon. */
+export const LANDMARK_CLEAR: [number, number, number][] = [[PARK_GATE.x, PARK_GATE.z, 10.6]];
+
+export interface BarrierGeoms {
+  iron: GeomArrays | null; wall: GeomArrays | null; hedge: GeomArrays | null;
+  /** Ornements dorés et verre des lanternes (portes monumentales). */
+  gold: GeomArrays | null; glass: GeomArrays | null;
+}
+/** Monuments posés côté rendu (modèle glTF) : [id, x, y, z, cap] × n. id 0 = Centauresse et Faune. */
+export const LANDMARK_ID = { centauresse: 0 } as const;
+
+const inTile = (x: number, z: number, minX: number, minZ: number, size: number) => x >= minX && x < minX + size && z >= minZ && z < minZ + size;
+
+/** Pavé orienté sur l'axe (ux, uz) : t le long de l'axe, n vers l'intérieur. */
+function box(geo: Geom, cx: number, cz: number, ux: number, uz: number, t: number, n: number, hw: number, hd: number,
+  y0: number, y1: number, color: number[], info: number[]) {
+  addStack(geo, cx + ux * t - uz * n, cz + uz * t + ux * n, Math.atan2(uz, ux), hw, hd, y0, y1, color, info);
+}
+
+/** Panneau de ferronnerie dans le plan de l'axe, entre t0 et t1, de y0 jusqu'au profil top(t) (hauteur dans color.r). */
+function ironPanel(geo: Geom, cx: number, cz: number, ux: number, uz: number, n: number, t0: number, t1: number, y0: number,
+  top: (t: number) => number, info: number[]) {
+  const N = Math.max(1, Math.ceil((t1 - t0) / 0.25));
+  let prev = -1, prevTop = -1;
+  for (let k = 0; k <= N; k++) {
+    const t = t0 + ((t1 - t0) * k) / N, h = top(t);
+    const x = cx + ux * t - uz * n, z = cz + uz * t + ux * n;
+    const c = [h, 0, 0];
+    const lo = geo.vert(x, y0 - 0.3, z, -uz, 0, ux, t, -0.3, c, info);
+    const hi = geo.vert(x, y0 + h, z, -uz, 0, ux, t, h, c, info);
+    if (k) geo.quad(prev, lo, hi, prevTop);
+    prev = lo; prevTop = hi;
+  }
+}
+
+/**
+ * Porte des Enfants du Rhône (1901) : trois baies de ferronnerie vert sombre (grande porte centrale sous un arc
+ * couronné d'un médaillon doré, deux portillons), piliers de pierre à corniche surmontés de lanternes.
+ */
+function buildParkGate(out: { iron: Geom; wall: Geom; gold: Geom; glass: Geom }, g: HeightGrid, collider: ColliderAcc | null) {
+  const { x: cx, z: cz, ux, uz } = PARK_GATE;
+  const y = sampleHeight(g, cx, cz);
+  const info = [0, 0, 0, 0];
+  const stone = [0.84, 0.8, 0.72], gilt = [1, 0.78, 0.34];
+  const yaw = Math.atan2(uz, ux);
+  // Piliers : centraux (larges, hauts) et extérieurs.
+  for (const [t, hw, h] of [[-4.4, 0.62, 4.3], [4.4, 0.62, 4.3], [-9.7, 0.5, 3.7], [9.7, 0.5, 3.7]]) {
+    box(out.wall, cx, cz, ux, uz, t, 0, hw + 0.08, hw + 0.08, y - 0.3, y + 0.45, stone, info); // socle
+    box(out.wall, cx, cz, ux, uz, t, 0, hw, hw, y + 0.45, y + h - 0.35, stone, info);
+    box(out.wall, cx, cz, ux, uz, t, 0, hw + 0.12, hw + 0.12, y + h - 0.35, y + h - 0.15, stone, info); // corniche
+    box(out.wall, cx, cz, ux, uz, t, 0, hw - 0.1, hw - 0.1, y + h - 0.15, y + h + 0.05, stone, info);
+    // Lanterne : fût de fonte, cage vitrée, chapeau et pointe dorée.
+    const top = y + h + 0.05, lh = hw > 0.55 ? 1 : 0.85;
+    box(out.iron, cx, cz, ux, uz, t, 0, 0.16, 0.16, top, top + 0.25, [0, 0, 0], info);
+    box(out.iron, cx, cz, ux, uz, t, 0, 0.06, 0.06, top + 0.25, top + 1.1 * lh, [0, 0, 0], info);
+    box(out.glass, cx, cz, ux, uz, t, 0, 0.22, 0.22, top + 1.1 * lh, top + 1.75 * lh, [1, 0.8, 0.5], info);
+    box(out.iron, cx, cz, ux, uz, t, 0, 0.27, 0.27, top + 1.75 * lh, top + 1.85 * lh, [0, 0, 0], info);
+    box(out.gold, cx, cz, ux, uz, t, 0, 0.09, 0.09, top + 1.85 * lh, top + 2.1 * lh, gilt, info);
+    box(out.gold, cx, cz, ux, uz, t, 0, 0.26, 0.26, top + 1.06 * lh, top + 1.1 * lh, gilt, info);
+    collider && colliderBox(collider, cx + ux * t, y, cz + uz * t, Math.atan2(ux, uz), hw + 0.12, hw + 0.12, -0.3, h);
+  }
+  // Grande porte : vantaux de 3,6 m, couronnement en arc jusqu'à 7 m (avec doublure de la lisse en or).
+  const crown = (t: number) => 3.6 + 3.4 * Math.cos((Math.PI / 2) * Math.min(1, Math.abs(t) / 3.8)) ** 0.8;
+  ironPanel(out.iron, cx, cz, ux, uz, 0, -3.8, 3.8, y, crown, info);
+  ironPanel(out.iron, cx, cz, ux, uz, 0, 4.98, 9.12, y, (t) => 2.9 + 0.45 * Math.sin(Math.PI * (t - 4.98) / 4.14), info);
+  ironPanel(out.iron, cx, cz, ux, uz, 0, -9.12, -4.98, y, (t) => 2.9 + 0.45 * Math.sin(Math.PI * (t + 9.12) / 4.14), info);
+  // Frise dorée sur la traverse des vantaux, montant central, médaillon aux armes de la ville.
+  box(out.gold, cx, cz, ux, uz, 0, 0, 3.8, 0.05, y + 3.5, y + 3.66, gilt, info);
+  box(out.gold, cx, cz, ux, uz, 0, 0, 0.05, 0.05, y, y + 3.6, gilt, info);
+  for (let k = 0; k < 24; k++) {
+    // Médaillon : disque de 1,3 m (facettes) dans le plan de la grille, à 5,2 m.
+    const a0 = (k / 24) * Math.PI * 2, a1 = ((k + 1) / 24) * Math.PI * 2, R = 0.65, my = y + 5.15;
+    for (const n of [0.06, -0.06]) {
+      const P = (a: number, r: number) => [cx + ux * Math.cos(a) * r - uz * n, my + Math.sin(a) * r, cz + uz * Math.cos(a) * r + ux * n];
+      const c0 = out.gold.vert(cx - uz * n, my, cz + ux * n, -uz * Math.sign(n), 0, ux * Math.sign(n), 0, 0, gilt, info);
+      const p0 = P(a0, R), p1 = P(a1, R);
+      const v0 = out.gold.vert(p0[0], p0[1], p0[2], -uz * Math.sign(n), 0, ux * Math.sign(n), 0, 0, gilt, info);
+      const v1 = out.gold.vert(p1[0], p1[1], p1[2], -uz * Math.sign(n), 0, ux * Math.sign(n), 0, 0, gilt, info);
+      if (n > 0) out.gold.tri(c0, v1, v0); else out.gold.tri(c0, v0, v1);
+    }
+  }
+  // Rosaces dorées sur les vantaux et les portillons.
+  for (const t of [-2.85, -0.95, 0.95, 2.85, -7.05, 7.05]) box(out.gold, cx, cz, ux, uz, t, 0, 0.16, 0.04, y + 1.6, y + 1.92, gilt, info);
+  collider?.quad([cx - ux * 9.7, y - 0.3, cz - uz * 9.7], [cx + ux * 9.7, y - 0.3, cz + uz * 9.7], [cx + ux * 9.7, y + 3, cz + uz * 9.7], [cx - ux * 9.7, y + 3, cz - uz * 9.7]);
+  void yaw;
+}
+
+/** Socle du groupe sculpté et massif de fleurs ovale ; renvoie la position du modèle et les fleurs. */
+function buildStatueBase(wall: Geom, g: HeightGrid, collider: ColliderAcc | null, flowers: number[]): number[] {
+  const { x, z, yaw } = PARK_STATUE;
+  const y = sampleHeight(g, x, z), info = [0, 0, 0, 0];
+  const stone = [0.8, 0.77, 0.7];
+  const ux = Math.cos(-yaw), uz = Math.sin(-yaw);
+  // Soubassement de pierre ; le scan comporte lui-même la partie haute du piédestal.
+  box(wall, x, z, ux, uz, 0, 0, 1.3, 1.0, y - 0.3, y + 0.25, stone, info);
+  box(wall, x, z, ux, uz, 0, 0, 1.12, 0.84, y + 0.25, y + 0.85, stone, info);
+  box(wall, x, z, ux, uz, 0, 0, 1.2, 0.92, y + 0.85, y + 0.95, stone, info);
+  collider && colliderBox(collider, x, y, z, Math.atan2(ux, uz), 1.2, 0.95, -0.3, 2.4);
+  // Massif ovale (≈ 13 × 9 m) de fleurs serrées autour du socle.
+  for (let a = -6.5; a <= 6.5; a += 0.42) for (let b = -4.5; b <= 4.5; b += 0.42) {
+    if ((a / 6.5) ** 2 + (b / 4.5) ** 2 > 1 || (Math.abs(a) < 1.55 && Math.abs(b) < 1.25)) continue;
+    const h = hash01(Math.round(a * 100) * 7919 + Math.round(b * 100));
+    const fx = x + ux * (a + (h - 0.5) * 0.2) - uz * b, fz = z + uz * (a + (h - 0.5) * 0.2) + ux * b;
+    flowers.push(fx, sampleHeight(g, fx, fz), fz, h * 6.28, 0.9 + h * 0.3, 7);
+  }
+  return [LANDMARK_ID.centauresse, x, y + 0.95, z, yaw];
+}
+
+/** Monuments du parc présents dans la tuile : géométrie (ajoutée aux clôtures), fleurs, et modèles à poser. */
+export function buildLandmarks(geoms: { iron: Geom; wall: Geom; gold: Geom; glass: Geom }, g: HeightGrid, collider: ColliderAcc | null,
+  minX: number, minZ: number, size: number, flowers: number[]): number[] {
+  const out: number[] = [];
+  if (inTile(PARK_GATE.x, PARK_GATE.z, minX, minZ, size)) buildParkGate(geoms, g, collider);
+  if (inTile(PARK_STATUE.x, PARK_STATUE.z, minX, minZ, size)) out.push(...buildStatueBase(geoms.wall, g, collider, flowers));
+  return out;
+}
+
+/**
+ * Grilles (plan vertical à barreaux découpés par le shader ; hauteur dans color.r), murs et haies (volumes).
+ * Ouvertes au passage des chaussées et autour des portails ; collisions sur l'axe.
+ */
+export function buildBarriers(bars: BarrierData[], gates: number[], roads: RoadData[], g: HeightGrid,
+  collider: ColliderAcc | null, tile: { minX: number; minZ: number; size: number; flowers: number[]; landmarks: number[] },
+  clear: [number, number, number][] = LANDMARK_CLEAR): BarrierGeoms {
+  const iron = new Geom(), wall = new Geom(), hedge = new Geom(), gold = new Geom(), glass = new Geom();
+  tile.landmarks.push(...buildLandmarks({ iron, wall, gold, glass }, g, collider, tile.minX, tile.minZ, tile.size, tile.flowers));
+  const onRoad = carriagewayIndex(roads);
+  const blocked = (x: number, z: number) => {
+    if (onRoad(x, z, 0.4)) return true;
+    for (let k = 0; k < gates.length; k += 2) if (Math.hypot(gates[k] - x, gates[k + 1] - z) < 2.2) return true;
+    for (const [cx, cz, r] of clear) if (Math.hypot(cx - x, cz - z) < r) return true;
+    return false;
+  };
+  const info = [0, 0, 0, 0];
+  for (const b of bars) {
+    const H = b.h ?? [1.9, 2.0, 1.4][b.k];
+    const T = [0, 0.4, 0.9][b.k];
+    const geo = [iron, wall, hedge][b.k];
+    const p = densify(b.pts, 1);
+    let u = 0;
+    for (let k = 2; k < p.length; k += 2) {
+      const ax = p[k - 2], az = p[k - 1], bx = p[k], bz = p[k + 1];
+      const len = Math.hypot(bx - ax, bz - az);
+      if (len < 0.05) continue;
+      const u0 = u;
+      u += len;
+      if (blocked(ax, az) || blocked(bx, bz) || blocked((ax + bx) / 2, (az + bz) / 2)) continue;
+      const ya = sampleHeight(g, ax, az), yb = sampleHeight(g, bx, bz);
+      const nx = -(bz - az) / len, nz = (bx - ax) / len;
+      if (b.k === BARRIER.railings) {
+        const c = [H, 0, 0];
+        const v0 = geo.vert(ax, ya - 0.3, az, nx, 0, nz, u0, -0.3, c, info);
+        const v1 = geo.vert(bx, yb - 0.3, bz, nx, 0, nz, u, -0.3, c, info);
+        const v2 = geo.vert(bx, yb + H, bz, nx, 0, nz, u, H, c, info);
+        const v3 = geo.vert(ax, ya + H, az, nx, 0, nz, u0, H, c, info);
+        geo.quad(v0, v1, v2, v3);
+      } else {
+        // Volume : deux faces, dessus ; haie légèrement bombée (dessus arrondi par deux pans).
+        const h = T / 2, c = b.k === BARRIER.hedge ? [0.16, 0.26, 0.1] : [0.62, 0.58, 0.52];
+        const side = (s: number) => {
+          const ox = nx * h * s, oz = nz * h * s;
+          const a0 = geo.vert(ax + ox, ya - 0.3, az + oz, nx * s, 0, nz * s, u0, -0.3, c, info);
+          const b0 = geo.vert(bx + ox, yb - 0.3, bz + oz, nx * s, 0, nz * s, u, -0.3, c, info);
+          const b1 = geo.vert(bx + ox, yb + H, bz + oz, nx * s, 0, nz * s, u, H, c, info);
+          const a1 = geo.vert(ax + ox, ya + H, az + oz, nx * s, 0, nz * s, u0, H, c, info);
+          if (s > 0) geo.quad(b0, a0, a1, b1); else geo.quad(a0, b0, b1, a1);
+        };
+        side(1); side(-1);
+        const top = b.k === BARRIER.hedge ? 0.25 : 0;
+        const ta = geo.vert(ax + nx * h, ya + H, az + nz * h, nx * 0.5, 0.86, nz * 0.5, u0, H, c, info);
+        const tb = geo.vert(bx + nx * h, yb + H, bz + nz * h, nx * 0.5, 0.86, nz * 0.5, u, H, c, info);
+        const ma = geo.vert(ax, ya + H + top, az, 0, 1, 0, u0, H + h, c, info);
+        const mb = geo.vert(bx, yb + H + top, bz, 0, 1, 0, u, H + h, c, info);
+        const sa = geo.vert(ax - nx * h, ya + H, az - nz * h, -nx * 0.5, 0.86, -nz * 0.5, u0, H, c, info);
+        const sb = geo.vert(bx - nx * h, yb + H, bz - nz * h, -nx * 0.5, 0.86, -nz * 0.5, u, H, c, info);
+        geo.quad(ta, ma, mb, tb);
+        geo.quad(ma, sa, sb, mb);
+      }
+      collider?.quad([ax, ya - 0.3, az], [bx, yb - 0.3, bz], [bx, yb + Math.min(H, 2.5), bz], [ax, ya + Math.min(H, 2.5), az]);
+    }
+  }
+  // Piliers de pierre de part et d'autre des portails situés sur un mur ou une grille.
+  for (let k = 0; k < gates.length; k += 2) {
+    const gx = gates[k], gz = gates[k + 1];
+    let best = 4, tx = 1, tz = 0;
+    for (const b of bars) for (let m = 2; m < b.pts.length; m += 2) {
+      const ax = b.pts[m - 2], az = b.pts[m - 1], dx = b.pts[m] - ax, dz = b.pts[m + 1] - az, l2 = dx * dx + dz * dz || 1;
+      const t = Math.max(0, Math.min(1, ((gx - ax) * dx + (gz - az) * dz) / l2));
+      const d = Math.hypot(ax + dx * t - gx, az + dz * t - gz);
+      if (d < best && b.k !== BARRIER.hedge) { best = d; const l = Math.sqrt(l2); tx = dx / l; tz = dz / l; }
+    }
+    if (best >= 4 || clear.some(([cx, cz, r]) => Math.hypot(cx - gx, cz - gz) < r)) continue;
+    for (const s of [1, -1]) {
+      const px = gx + tx * 2.4 * s, pz = gz + tz * 2.4 * s, y = sampleHeight(g, px, pz);
+      addStack(wall, px, pz, Math.atan2(tz, tx), 0.55, 0.55, y - 0.3, y + 2.5, [0.66, 0.62, 0.55], info);
+      collider && colliderBox(collider, px, y, pz, Math.atan2(tx, tz), 0.3, 0.3, -0.3, 2.5);
+    }
+  }
+  return { iron: iron.toArrays(), wall: wall.toArrays(), hedge: hedge.toArrays(), gold: gold.toArrays(), glass: glass.toArrays() };
+}
+
+/** Plantes basses : [x, y, z, cap, échelle, modèle] × n. Modèles : voir SHRUB_MODELS (render/vegetation.ts). */
+export const SHRUB = { shrubBig: 0, shrubSmall: 1, shrubLow: 2, fern: 3, sorrel: 4, weed: 5, rose: 6, flower: 7 } as const;
+
+/**
+ * Végétation basse des espaces verts OSM : arbustes au pied des arbres et en lisière, fougères sous bois,
+ * rosiers en rangs serrés dans les roseraies, massifs de fleurs. Chaussées, bâtiments et eau évités.
+ */
+export function plantShrubs(green: GreenArea[], roads: RoadData[], buildings: BuildingData[], trees: Float32Array,
+  inWater: (x: number, z: number) => boolean, g: HeightGrid, minX: number, minZ: number, size: number): Float32Array {
+  const out: number[] = [];
+  if (!green.length) return new Float32Array(0);
+  const onRoad = carriagewayIndex(roads);
+  const inBuilding = buildingIndex(buildings);
+  // Arbres de la tuile sur une grille de 8 m (bosquets au pied des arbres).
+  const tc = new Map<string, number>();
+  for (let k = 0; k < trees.length; k += 4) {
+    const key = Math.floor(trees[k] / 8) + ',' + Math.floor(trees[k + 2] / 8);
+    tc.set(key, (tc.get(key) ?? 0) + 1);
+  }
+  const nearTree = (x: number, z: number) => {
+    let n = 0;
+    for (let dx = -1; dx <= 1; dx++) for (let dz = -1; dz <= 1; dz++) n += tc.get((Math.floor(x / 8) + dx) + ',' + (Math.floor(z / 8) + dz)) ?? 0;
+    return n;
+  };
+  const MAX = 9000;
+  // Espacement (m) et choix des modèles par type d'espace vert.
+  const spec: Record<number, { sp: number; keep: (x: number, z: number, r: number) => boolean; pick: (r: number) => number; s: [number, number] }> = {
+    [GREEN.park]: { sp: 2.6, keep: (x, z, r) => r < (nearTree(x, z) ? 0.22 : 0.025), pick: (r) => (r < 0.35 ? SHRUB.shrubBig : r < 0.6 ? SHRUB.shrubSmall : r < 0.8 ? SHRUB.shrubLow : SHRUB.sorrel), s: [0.8, 1.3] },
+    [GREEN.wood]: { sp: 2.2, keep: (_x, _z, r) => r < 0.4, pick: (r) => (r < 0.35 ? SHRUB.fern : r < 0.55 ? SHRUB.weed : r < 0.8 ? SHRUB.shrubBig : SHRUB.shrubSmall), s: [0.8, 1.4] },
+    [GREEN.scrub]: { sp: 1.8, keep: (_x, _z, r) => r < 0.7, pick: (r) => (r < 0.5 ? SHRUB.shrubBig : r < 0.8 ? SHRUB.shrubSmall : SHRUB.weed), s: [0.8, 1.3] },
+    [GREEN.grass]: { sp: 3, keep: (x, z, r) => r < (nearTree(x, z) ? 0.1 : 0.01), pick: (r) => (r < 0.5 ? SHRUB.shrubLow : SHRUB.sorrel), s: [0.8, 1.2] },
+    [GREEN.rose]: { sp: 1.1, keep: (_x, _z, r) => r < 0.8, pick: () => SHRUB.rose, s: [0.85, 1.2] },
+    [GREEN.flowers]: { sp: 0.55, keep: (_x, _z, r) => r < 0.95, pick: () => SHRUB.flower, s: [0.8, 1.2] },
+  };
+  for (const a of green) {
+    const sp = spec[a.k];
+    if (!sp) continue;
+    const p = a.pts;
+    let x0 = Infinity, z0 = Infinity, x1 = -Infinity, z1 = -Infinity;
+    for (let k = 0; k < p.length; k += 2) { x0 = Math.min(x0, p[k]); x1 = Math.max(x1, p[k]); z0 = Math.min(z0, p[k + 1]); z1 = Math.max(z1, p[k + 1]); }
+    x0 = Math.max(x0, minX); z0 = Math.max(z0, minZ); x1 = Math.min(x1, minX + size); z1 = Math.min(z1, minZ + size);
+    const d = sp.sp;
+    for (let gz = Math.floor(z0 / d); gz * d <= z1; gz++) for (let gx = Math.floor(x0 / d); gx * d <= x1; gx++) {
+      if (out.length >= MAX * 6) return new Float32Array(out);
+      const h = (gx * 83492791) ^ (gz * 2654435761) ^ (a.k * 97);
+      const x = (gx + 0.1 + hash01(h) * 0.8) * d, z = (gz + 0.1 + hash01(h + 1) * 0.8) * d;
+      if (!sp.keep(x, z, hash01(h + 2)) || !pointInPolygon(x, z, p) || inWater(x, z) || onRoad(x, z, 0.8) || inBuilding(x, z)) continue;
+      const s = sp.s[0] + hash01(h + 3) * (sp.s[1] - sp.s[0]);
+      out.push(x, sampleHeight(g, x, z), z, hash01(h + 4) * Math.PI * 2, s, sp.pick(hash01(h + 5)));
+    }
   }
   return new Float32Array(out);
 }

@@ -3,6 +3,7 @@ import RAPIER from '@dimforge/rapier3d-compat';
 import { Renderer, type Quality } from './render/renderer.ts';
 import { TileManager } from './world/tileManager.ts';
 import { ParkedCars } from './render/parked.ts';
+import { Landmarks } from './render/landmarks.ts';
 import { Car } from './game/car.ts';
 import { Input } from './game/input.ts';
 import { ChaseCamera } from './game/camera.ts';
@@ -55,6 +56,11 @@ async function main() {
   await loadTextures(Math.min(anisotropy, 8));
   const tiles = new TileManager(world, RAPIER, anisotropy);
   r.scene.add(tiles.root);
+  r.scene.add(tiles.vegetation.group);
+  tiles.vegetation.quality = r.quality;
+  const landmarks = new Landmarks();
+  void landmarks.load().catch((err) => console.warn('[monuments] modèles indisponibles', err));
+  void tiles.vegetation.load().catch((err) => console.warn('[végétation] modèles indisponibles', err));
 
   // Photomaillage 3D Grand Lyon : activé par défaut (désactivable avec P ou ?photo=0).
   const photo = new PhotoMesh(Math.min(anisotropy, 8));
@@ -172,7 +178,10 @@ async function main() {
 
     const pos = car.position;
     tiles.update(spawned ? pos.x : START.x, spawned ? pos.z : START.z);
-    parked.update([...tiles.tiles.values()].map((t) => t.group), r.camera.position.x, r.camera.position.z);
+    const tileGroups = [...tiles.tiles.values()].map((t) => t.group);
+    parked.update(tileGroups, r.camera.position.x, r.camera.position.z);
+    tiles.vegetation.update(tileGroups, r.camera.position.x, r.camera.position.z);
+    landmarks.update(tileGroups);
 
     if (!spawned) {
       const { ready, total } = tiles.readiness();
@@ -214,6 +223,7 @@ async function main() {
       photo.quality = q;
       traffic.quality = q;
       parked.quality = q;
+      tiles.vegetation.quality = q;
       try { localStorage.setItem('quality', q); } catch { /* stockage indisponible */ }
       toast(`Qualité ${qualityLabel[q]}`);
     }

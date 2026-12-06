@@ -11,8 +11,9 @@ import { createParkedCarGeometries, createParkedCarMaterial, createPropGeometrie
 const CAR_TYPE = 4;
 import {
   createBuildingMaterial, createRailMaterial, createRoadMaterial, createTerrainMaterial, createTreeGeometry,
-  createTreeMaterial, createWaterMaterial, hybrid, TREE_VARIANTS,
+  createTreeMaterial, createWaterMaterial, createRailingMaterial, createWallMaterial, createHedgeMaterial, createGiltMaterial, createLanternMaterial, hybrid, TREE_VARIANTS,
 } from '../render/materials.ts';
+import { Vegetation } from '../render/vegetation.ts';
 
 type Lod = 'near' | 'far';
 
@@ -70,6 +71,9 @@ export class TileManager {
   private readonly railMat = createRailMaterial();
   private readonly treeGeos = Array.from({ length: TREE_VARIANTS }, (_, v) => createTreeGeometry(v));
   private readonly treeMat = createTreeMaterial();
+  private readonly barrierMats = { iron: createRailingMaterial(), wall: createWallMaterial(), hedge: createHedgeMaterial(), gold: createGiltMaterial(), glass: createLanternMaterial() };
+  /** Végétation basse des parcs (rosiers et fleurs par tuile ; arbustes détaillés autour de la caméra). */
+  readonly vegetation = new Vegetation();
   private readonly propGeos = createPropGeometries();
   private readonly carGeos = createParkedCarGeometries();
   private readonly propMats = createPropMaterials();
@@ -240,8 +244,16 @@ export class TileManager {
       maskTex.wrapS = maskTex.wrapT = THREE.ClampToEdgeWrapping;
       maskTex.needsUpdate = true;
     }
-    const terrainMat = createTerrainMaterial(texture, maskTex);
+    let grassTex: THREE.DataTexture | null = null;
+    if (data.greenMask) {
+      grassTex = new THREE.DataTexture(data.greenMask, 256, 256, THREE.RedFormat, THREE.UnsignedByteType);
+      grassTex.magFilter = grassTex.minFilter = THREE.LinearFilter;
+      grassTex.wrapS = grassTex.wrapT = THREE.ClampToEdgeWrapping;
+      grassTex.needsUpdate = true;
+    }
+    const terrainMat = createTerrainMaterial(texture, maskTex, grassTex);
     if (maskTex) terrainMat.userData.mask = maskTex;
+    if (grassTex) terrainMat.userData.grass = grassTex;
     const terrain = new THREE.Mesh(toGeometry(data.terrain), terrainMat);
     terrain.receiveShadow = true;
     terrain.name = 'terrain';
@@ -271,6 +283,22 @@ export class TileManager {
       m.receiveShadow = true;
       m.name = 'water';
       group.add(m);
+    }
+    if (data.barriers) {
+      for (const k of ['iron', 'wall', 'hedge', 'gold', 'glass'] as const) {
+        const g = data.barriers[k];
+        if (!g) continue;
+        const m = new THREE.Mesh(toGeometry(g), this.barrierMats[k]);
+        m.castShadow = k === 'wall' || k === 'hedge';
+        m.receiveShadow = true;
+        m.name = 'barriers';
+        group.add(m);
+      }
+    }
+    if (data.landmarks.length) group.userData.landmarks = data.landmarks;
+    if (data.shrubs.length) {
+      group.userData.shrubs = data.shrubs;
+      this.vegetation.addTileBlooms(group, data.shrubs);
     }
     const nTrees = data.trees.length / 4;
     if (nTrees) {
@@ -359,10 +387,9 @@ export class TileManager {
   /** Passage near → far sans recharger : on retire collisions, routes et rails. */
   private dropNearDetail(t: Tile) {
     if (t.collider) { this.world.removeCollider(t.collider, false); t.collider = null; }
-    for (const name of ['roads']) {
-      const m = t.group.getObjectByName(name) as THREE.Mesh | undefined;
-      if (m) { m.geometry.dispose(); t.group.remove(m); }
-    }
+    for (const o of t.group.children.filter((c) => c.name === 'roads' || c.name === 'barriers')) { (o as THREE.Mesh).geometry.dispose(); t.group.remove(o); }
+    for (const o of t.group.children.filter((c) => c.name === 'blooms')) { (o as THREE.InstancedMesh).dispose(); t.group.remove(o); }
+    delete t.group.userData.shrubs;
     // Mobilier (géométries partagées : on ne libère que les instances).
     for (const o of t.group.children.filter((c) => c.name === 'props')) { (o as THREE.InstancedMesh).dispose(); t.group.remove(o); }
     t.group.userData.kit = false;
@@ -373,10 +400,12 @@ export class TileManager {
     this.tiles.delete(t.key);
     this.root.remove(t.group);
     t.group.traverse((o) => {
-      if ((o as THREE.Mesh).isMesh && !(o as THREE.InstancedMesh).isInstancedMesh) (o as THREE.Mesh).geometry.dispose();
+      // Géométries partagées (monuments clonés) : jamais libérées avec la tuile.
+      if ((o as THREE.Mesh).isMesh && !(o as THREE.InstancedMesh).isInstancedMesh && !o.userData.shared) (o as THREE.Mesh).geometry.dispose();
       if ((o as THREE.InstancedMesh).isInstancedMesh) (o as THREE.InstancedMesh).dispose();
     });
     (t.terrainMat.userData.mask as THREE.Texture | undefined)?.dispose();
+    (t.terrainMat.userData.grass as THREE.Texture | undefined)?.dispose();
     t.terrainMat.dispose();
     t.texture?.dispose();
     (t.data.ortho as ImageBitmap | null)?.close?.();

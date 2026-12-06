@@ -4,7 +4,7 @@ import { loadTileData } from '../data/source.ts';
 import { fetchHeights, fetchPointHeight, orthoUrl } from '../data/terrain.ts';
 import { ROAD_CLASS } from '../data/types.ts';
 import {
-  buildBuildings, buildProps, openPassages, plantGreen, type CanopyFn, buildRails, carveRoads, buildRoads, buildTerrain, buildTrees, buildWater, carveWater, ColliderAcc, computeWater, waterTester, fillWet, raiseBanks, waterMask,
+  buildBuildings, buildProps, openPassages, plantGreen, type CanopyFn, buildRails, carveRoads, buildRoads, buildTerrain, buildTrees, buildWater, carveWater, ColliderAcc, computeWater, waterTester, fillWet, raiseBanks, waterMask, greenMask, buildBarriers, plantShrubs,
   type BridgeEnds,
 } from './build.ts';
 import type { BuiltTile, GeomArrays } from './buildTypes.ts';
@@ -109,6 +109,7 @@ async function build(i: number, j: number, lod: 'near' | 'far'): Promise<BuiltTi
   const collider = near ? new ColliderAcc() : null;
   collider?.addGrid(quayed ? buildTerrain(ground) : terrain);
   const mask = quayed ? waterMask(water, b.minX, b.minZ, b.maxX - b.minX, 512) : null;
+  const grass = near ? greenMask(data.green ?? [], b.minX, b.minZ, b.maxX - b.minX, 256) : null;
 
   // Passages sous immeuble : la voie traverse le rez-de-chaussée au lieu de buter contre un mur.
   const buildings = buildBuildings(openPassages(data.buildings, data.roads, grid), grid, collider);
@@ -138,6 +139,16 @@ async function build(i: number, j: number, lod: 'near' | 'far'): Promise<BuiltTi
     buildings: data.buildings.map((bd) => new Float32Array(bd.pts)),
   };
 
+  const inWater = waterTester(water.map((w) => w.ring));
+  const trees = buildTrees(data.trees, grid, thin(plantGreen(data.green ?? [], data.roads, data.buildings, data.trees,
+    inWater, b.minX, b.minZ, b.maxX - b.minX, data.green?.length ? canopyFrom(ortho, b.minX, b.minZ, b.maxX - b.minX) : null), near), data.roads);
+  const flowers: number[] = [], landmarks: number[] = [];
+  const barriers = near ? buildBarriers(data.barriers ?? [], data.gates ?? [], data.roads, grid, collider,
+    { minX: b.minX, minZ: b.minZ, size: b.maxX - b.minX, flowers, landmarks }) : null;
+  const planted = near ? plantShrubs(data.green ?? [], data.roads, data.buildings, trees, inWater, grid, b.minX, b.minZ, b.maxX - b.minX) : new Float32Array(0);
+  let shrubs = planted;
+  if (flowers.length) { shrubs = new Float32Array(planted.length + flowers.length); shrubs.set(planted); shrubs.set(flowers, planted.length); }
+
   return {
     key, i, j, lod,
     terrain,
@@ -145,12 +156,15 @@ async function build(i: number, j: number, lod: 'near' | 'far'): Promise<BuiltTi
     roads,
     rails,
     water: buildWater(water),
-    trees: buildTrees(data.trees, grid, thin(plantGreen(data.green ?? [], data.roads, data.buildings, data.trees,
-      waterTester(water.map((w) => w.ring)), b.minX, b.minZ, b.maxX - b.minX, data.green?.length ? canopyFrom(ortho, b.minX, b.minZ, b.maxX - b.minX) : null), near), data.roads),
+    trees,
+    shrubs,
+    barriers,
+    landmarks: new Float32Array(landmarks),
     props: near ? buildProps(data.roads, data.buildings, grid, collider, b, sheltersIn(await shelters(), b)) : new Float32Array(0),
     collider: collider ? collider.toArrays() : null,
     ortho,
     waterMask: mask,
+    greenMask: grass,
     map,
     spawns: new Float32Array(spawns),
     traffic,
@@ -167,7 +181,11 @@ function transferables(t: BuiltTile): Transferable[] {
   if (t.collider) out.push(t.collider.position.buffer, t.collider.index.buffer);
   if (t.ortho) out.push(t.ortho);
   if (t.waterMask) out.push(t.waterMask.buffer as ArrayBuffer);
-  out.push(t.trees.buffer, t.props.buffer, t.spawns.buffer);
+  if (t.greenMask) out.push(t.greenMask.buffer as ArrayBuffer);
+  for (const g of Object.values(t.barriers ?? {})) {
+    if (g) for (const v of Object.values(g)) if (v && (v as ArrayBufferView).buffer) out.push((v as ArrayBufferView).buffer as ArrayBuffer);
+  }
+  out.push(t.trees.buffer, t.shrubs.buffer, t.landmarks.buffer, t.props.buffer, t.spawns.buffer);
   if (t.traffic) {
     out.push(t.traffic.zebras.buffer);
     for (const r of t.traffic.roads) out.push(r.pts.buffer, r.ys.buffer);
