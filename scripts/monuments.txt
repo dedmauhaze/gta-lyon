@@ -1,7 +1,6 @@
 # uid                              hauteur_m rot° fichier          osm|lat,lon        cap° [titre]
 2f5ffec814bb4fcf9c1f6a36e3cf35b5   9.5   0  jacobins          way/25101472       0  Fontaine des Jacobins
 058bb493005042369b355a9892d183d9   4.85  0  bartholdi         way/55071957       0  Fontaine Bartholdi
-d4797ed22f734c6ca6c3059dd36597ce   11    0  louis-xiv         node/236376643     0  Statue équestre de Louis XIV
 1cf7a367acda4ae39291fc3e46706c53   2.4   0  louis-pradel      node/6918431505    0  Louis Pradel (Ipoustéguy)
 ea1dbdb22d9b44168a96bbe595d83607   3.2   0  rhone-saone       node/9884035388    0  Le Rhône et la Saône (Vermare)
 14db82fd8a024bdda5b822414f138206   3.4   0  democrite         node/4938472092    0  Démocrite méditant sur le siège de l'âme

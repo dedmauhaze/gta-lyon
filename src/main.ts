@@ -14,6 +14,7 @@ import { PhotoMesh } from './photomesh/photomesh.ts';
 import { createBlobShadow } from './game/blobShadow.ts';
 import { loadTextures } from './render/textures.ts';
 import { Traffic } from './traffic/traffic.ts';
+import { Monuments } from './world/monuments.ts';
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 
@@ -89,6 +90,9 @@ async function main() {
   }
   // Population : voitures PNJ et piétons (désactivable avec ?traffic=0 ou la touche N).
   const traffic = new Traffic(world, RAPIER);
+  const monuments = new Monuments(world, RAPIER);
+  r.scene.add(monuments.group);
+  monuments.load().catch((err) => console.warn('[monuments] indisponibles', err));
   traffic.enabled = params.get('traffic') !== '0';
   traffic.quality = r.quality;
   r.scene.add(traffic.group);
@@ -253,6 +257,7 @@ async function main() {
       if (flippedFor > 2.5) { spawn(pos); flippedFor = 0; toast('Véhicule replacé'); }
     }
 
+    if (started) monuments.update(pos.x, pos.z, (x, z) => tiles.isNearReady(x, z));
     car.sync(nightFactor.value);
     const p = car.position;
     const q = car.quaternion;
@@ -291,7 +296,7 @@ async function main() {
   });
 
   // Accès debug depuis la console.
-  (window as unknown as Record<string, unknown>).__game = { r, tiles, car, traffic, world, cam, photo, input, get started() { return started; } };
+  (window as unknown as Record<string, unknown>).__game = { r, tiles, car, traffic, monuments, world, cam, photo, input, get started() { return started; } };
 }
 
 main().catch((err) => {

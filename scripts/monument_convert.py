@@ -19,7 +19,7 @@ sc = bpy.context.scene
 def meshes(): return [o for o in sc.objects if o.type == 'MESH']
 def tris(o): return sum(len(p.vertices) - 2 for p in o.data.polygons)
 def bbox(objs):
-    pts = [o.matrix_world @ Vector(c) for o in objs for c in o.bound_box]
+    pts = [o.matrix_world @ v.co for o in objs for v in o.data.vertices]
     return Vector([min(p[i] for p in pts) for i in range(3)]), Vector([max(p[i] for p in pts) for i in range(3)])
 def select(objs):
     bpy.ops.object.select_all(action='DESELECT')
@@ -34,6 +34,13 @@ bpy.ops.object.transform_apply(location=True, rotation=True, scale=True)
 for o in list(sc.objects):
     if o.type != 'MESH': bpy.data.objects.remove(o, do_unlink=True)
 print('Objets :', ', '.join(f'{o.name}[{tris(o)}]' for o in meshes()))
+
+# Une seule carte UV et pas de couleurs par sommet : sinon la fusion cumule les attributs (fichier ×5).
+for o in meshes():
+    uv = o.data.uv_layers.active
+    for l in [l for l in o.data.uv_layers if l != uv]: o.data.uv_layers.remove(l)
+    if uv: uv.name = 'UVMap'
+    for a in list(o.data.color_attributes): o.data.color_attributes.remove(a)
 
 select(meshes()); bpy.ops.object.join() if len(meshes()) > 1 else None
 obj = bpy.context.view_layer.objects.active
