@@ -126,6 +126,33 @@ async function main() {
     return true;
   }
 
+  // ----- Téléportation au repère (touche F ou bouton de la grande carte) ---
+  /** Destination en cours de chargement : la voiture reste figée tant que la tuile n'est pas prête. */
+  let teleport: { x: number; z: number; t: number } | null = null;
+  const TELEPORT_TIMEOUT = 15;
+  function startTeleport() {
+    const wp = bigmap.waypoint;
+    if (!started || !spawned || teleport) return;
+    if (!wp) { toast('Placez d’abord un repère sur la carte (Tab)'); return; }
+    teleport = { x: wp.x, z: wp.z, t: 0 };
+    bigmap.toggle(false);
+    car.setFrozen(true);
+    car.place(wp.x, 200, wp.z, 0);
+    toast('Téléportation…');
+  }
+  function finishTeleport(): boolean {
+    if (!teleport || !spawn(teleport)) return false;
+    car.setFrozen(false);
+    acc = 0;
+    teleport = null;
+    traffic.populate();
+    // Repère libre atteint : on le retire ; ceux des missions sont gérés par les missions.
+    if (!missions.active) bigmap.setWaypoint(null);
+    toast('Téléporté au repère');
+    return true;
+  }
+  bigmap.onTeleport = startTeleport;
+
   startBtn.addEventListener('click', () => {
     started = true;
     loading.classList.add('done');
@@ -165,7 +192,14 @@ async function main() {
     if (fpsAcc > 0.5) { fps = fpsFrames / fpsAcc; fpsAcc = 0; fpsFrames = 0; }
 
     const pos = car.position;
-    tiles.update(spawned ? pos.x : START.x, spawned ? pos.z : START.z);
+    tiles.update(teleport ? teleport.x : spawned ? pos.x : START.x, teleport ? teleport.z : spawned ? pos.z : START.z);
+    if (teleport) {
+      teleport.t += dt;
+      // On attend la tuile visée et ses voisines (un parc peut n'avoir aucune route) ;
+      // au bout du délai, on se pose sur la route chargée la plus proche.
+      const { ready, total } = tiles.readiness();
+      if ((ready === total && tiles.isNearReady(teleport.x, teleport.z)) || teleport.t > TELEPORT_TIMEOUT) finishTeleport();
+    }
 
     if (!spawned) {
       const { ready, total } = tiles.readiness();
@@ -198,7 +232,8 @@ async function main() {
 
     // Commandes.
     input.update(dt);
-    if (input.hit('KeyR') && spawned) { spawn(pos); toast('Véhicule replacé'); }
+    if (input.hit('KeyF')) startTeleport();
+    if (input.hit('KeyR') && spawned && !teleport) { spawn(pos); toast('Véhicule replacé'); }
     if (input.hit('KeyC')) { cam.mode = cam.mode === 'chase' ? 'hood' : 'chase'; }
     if (input.hit('KeyT')) { r.setHour(r.hour + 3); toast(`Heure : ${Math.floor(r.hour)} h`); }
     if (input.hit('KeyG')) {
@@ -235,7 +270,7 @@ async function main() {
       const fq = new THREE.Vector3(0, 0, 1).applyQuaternion(car.quaternion);
       traffic.update(dt, tiles.tiles.values(), { x: pos.x, z: pos.z, yaw: Math.atan2(fq.x, fq.z), v: Math.hypot(lv.x, lv.z), vx: lv.x, vz: lv.z }, r.camera);
     }
-    if (started && groundReady && !bigmap.open) {
+    if (started && groundReady && !bigmap.open && !teleport) {
       acc += dt;
       let steps = 0;
       while (acc >= FIXED_DT && steps < 4) {
@@ -291,7 +326,7 @@ async function main() {
   });
 
   // Accès debug depuis la console.
-  (window as unknown as Record<string, unknown>).__game = { r, tiles, car, traffic, world, cam, photo, input, get started() { return started; } };
+  (window as unknown as Record<string, unknown>).__game = { r, tiles, car, traffic, bigmap, world, cam, photo, input, get started() { return started; } };
 }
 
 main().catch((err) => {

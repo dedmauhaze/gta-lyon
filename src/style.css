@@ -55,11 +55,16 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: var(--bg); }
 #bigmap button:hover { background: rgba(40, 40, 40, 0.85); }
 #bigmap button:focus-visible { outline: 2px solid #ffd25a; outline-offset: 2px; }
 #bigmap .bm-close { position: absolute; right: 16px; top: 14px; }
-#bigmap .bm-clear {
-  position: absolute; left: 50%; bottom: 16px; transform: translateX(-50%); width: auto; height: 36px;
-  padding: 0 16px; font-size: 14px; background: #c45cff;
+#bigmap .bm-actions {
+  position: absolute; left: 50%; bottom: 16px; transform: translateX(-50%); display: flex; gap: 8px;
 }
+#bigmap .bm-actions[hidden] { display: none; }
+#bigmap .bm-actions button { width: auto; height: 36px; padding: 0 16px; font-size: 14px; white-space: nowrap; }
+#bigmap .bm-clear { background: #c45cff; }
 #bigmap .bm-clear:hover { background: #b04ae8; }
+#bigmap .bm-tp { background: #2f8f5b; }
+#bigmap .bm-tp:hover { background: #267a4c; }
+#bigmap .bm-tp kbd { margin-left: 6px; }
 #bigmap .bm-legend {
   position: absolute; right: 70px; bottom: 16px; background: rgba(0, 0, 0, 0.55); padding: 6px 12px;
   border-radius: 8px; font-size: 12px; display: flex; gap: 6px; align-items: center; flex-wrap: wrap;
