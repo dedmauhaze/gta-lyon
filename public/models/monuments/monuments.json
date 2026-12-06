@@ -16,22 +16,6 @@
   "osm": "way/25101472"
  },
  {
-  "file": "bartholdi.glb",
-  "uid": "058bb493005042369b355a9892d183d9",
-  "name": "Fontaine Bartholdi - Terreaux - Lyon - France",
-  "author": "Yann de Couëssin",
-  "profile": "https://sketchfab.com/yann.decouessin",
-  "url": "https://sketchfab.com/3d-models/fontaine-bartholdi-terreaux-lyon-france-058bb493005042369b355a9892d183d9",
-  "license": "by",
-  "licenseLabel": "CC Attribution",
-  "height": 4.85,
-  "title": "Fontaine Bartholdi",
-  "lat": 45.7676311,
-  "lon": 4.8334608,
-  "heading": 0.0,
-  "osm": "way/55071957"
- },
- {
   "file": "louis-pradel.glb",
   "uid": "1cf7a367acda4ae39291fc3e46706c53",
   "name": "Photogrammetry - Louis Pradel sculpture in Lyon",

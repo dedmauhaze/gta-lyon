@@ -86,6 +86,8 @@ try {
     ['20-pont-bonaparte', -404, -67, 9, 0.22],
     ['21-pont-lafayette', 459, -656, 9, 0.22],
     ['22-pont-guillotiere', 560, 256, 9, 0.22],
+    // Monuments (scans réels).
+    ['23-fontaine-jacobins', 119, -301, 12, 0.3],
   ];
   for (const [name, x, z, dist, pitch] of views) {
     await page.evaluate(([x, z, dist, pitch]) => {
