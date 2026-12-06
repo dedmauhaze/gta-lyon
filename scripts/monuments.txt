@@ -1,0 +1,12 @@
+# uid                              hauteur_m rot° fichier          osm|lat,lon        cap° [titre]
+2f5ffec814bb4fcf9c1f6a36e3cf35b5   9.5   0  jacobins          way/25101472       0  Fontaine des Jacobins
+1cf7a367acda4ae39291fc3e46706c53   2.4   0  louis-pradel      node/6918431505    0  Louis Pradel (Ipoustéguy)
+ea1dbdb22d9b44168a96bbe595d83607   3.2   0  rhone-saone       node/9884035388    0  Le Rhône et la Saône (Vermare)
+14db82fd8a024bdda5b822414f138206   3.4   0  democrite         node/4938472092    0  Démocrite méditant sur le siège de l'âme
+# Pièces d'assemblage (monuments sans scan libre, src/world/landmarks.ts) : uid hauteur rot fichier - coupe
+ab82c5c1145748c588f39d93b2cd3ec7   4.6   0  part-cavalier     -   0
+802edad501a94f9c99b84c4c33d376b7   3.0   0  part-assis        -   0
+1b37c2f1450f48b1ae39770328125ab1   2.8   0  part-debout       -   0
+4a4cc11d950149ca98f36b7a36947aee   7.5   0  part-allegorie    -   0
+f2d320dae6ac4324b69df57506c9f544   4.0   0  part-apollon      -   0
+62662d27c94d4994b2479b8de3a66ca7   1.2   0  part-lion         -   0
