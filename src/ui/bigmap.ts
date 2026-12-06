@@ -42,7 +42,9 @@ export class BigMap {
   /** Repères de missions (départs de chapitres, lieux secrets découverts). */
   markers: MapMarker[] = [];
   private routeAge = 0;
-  private clearBtn!: HTMLButtonElement;
+  private clearBtn!: HTMLElement;
+  /** Appelé par le bouton « Se téléporter » (même effet que la touche F). */
+  onTeleport: (() => void) | null = null;
 
   constructor(parent: HTMLElement) {
     this.root = document.createElement('div');
@@ -52,7 +54,7 @@ export class BigMap {
     this.root.setAttribute('aria-label', 'Carte de Lyon');
     this.root.innerHTML = `
       <canvas></canvas>
-      <div class="bm-top"><b>LYON</b><span>Cliquer pour placer un repère · glisser pour déplacer · molette pour zoomer · <kbd>Tab</kbd> ou <kbd>Échap</kbd> pour fermer</span></div>
+      <div class="bm-top"><b>LYON</b><span>Cliquer pour placer un repère · <kbd>F</kbd> pour s’y téléporter · glisser pour déplacer · molette pour zoomer · <kbd>Tab</kbd> ou <kbd>Échap</kbd> pour fermer</span></div>
       <div class="bm-zoom">
         <button type="button" data-z="1.5" aria-label="Zoomer">+</button>
         <button type="button" data-z="0.667" aria-label="Dézoomer">−</button>
@@ -61,15 +63,19 @@ export class BigMap {
       <div class="bm-legend"><i style="background:#f2d27a"></i>Grands axes <i style="background:#d8dbde"></i>Rues
         <i style="background:#2f6a8f"></i>Fleuves <i style="background:#5f6872"></i>Bâtiments</div>
       <button type="button" class="bm-close" aria-label="Fermer la carte">✕</button>
-      <button type="button" class="bm-clear" hidden>Retirer le repère</button>
+      <div class="bm-actions" hidden>
+        <button type="button" class="bm-tp">Se téléporter <kbd>F</kbd></button>
+        <button type="button" class="bm-clear">Retirer le repère</button>
+      </div>
       <p class="bm-status" hidden>Chargement de la carte…</p>`;
     parent.appendChild(this.root);
     this.canvas = this.root.querySelector('canvas')!;
     this.ctx = this.canvas.getContext('2d')!;
 
     this.root.querySelector('.bm-close')!.addEventListener('click', () => this.toggle(false));
-    this.clearBtn = this.root.querySelector('.bm-clear')!;
-    this.clearBtn.addEventListener('click', () => this.setWaypoint(null));
+    this.clearBtn = this.root.querySelector('.bm-actions')!;
+    this.root.querySelector('.bm-clear')!.addEventListener('click', () => this.setWaypoint(null));
+    this.root.querySelector('.bm-tp')!.addEventListener('click', () => this.onTeleport?.());
     this.root.querySelectorAll<HTMLButtonElement>('.bm-zoom button').forEach((b) => b.addEventListener('click', () => {
       if (b.dataset.c !== undefined) { this.cx = this.player.x; this.cz = this.player.z; this.dirty = true; }
       else this.zoomAt(Number(b.dataset.z), this.canvas.clientWidth / 2, this.canvas.clientHeight / 2);

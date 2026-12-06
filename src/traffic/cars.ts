@@ -58,6 +58,44 @@ const VARIANTS = [
 const pickVariant = () => { let r = Math.random(), i = 0; while (i < VARIANTS.length - 1 && (r -= VARIANTS[i].p) > 0) i++; return i; };
 
 interface Part { mesh: THREE.InstancedMesh; local: THREE.Matrix4; wheel: boolean; paint: boolean; pivot: THREE.Vector3; n: number }
+
+/** Axe de moindre dispersion des sommets (géométrie × matrice) : l'essieu d'une roue. */
+function axleOf(geo: THREE.BufferGeometry, mat: THREE.Matrix4) {
+  const pos = geo.getAttribute('position'), v = new THREE.Vector3(), mean = new THREE.Vector3();
+  for (let i = 0; i < pos.count; i++) mean.add(v.fromBufferAttribute(pos, i).applyMatrix4(mat));
+  mean.divideScalar(pos.count);
+  const c = [0, 0, 0, 0, 0, 0, 0, 0, 0];
+  for (let i = 0; i < pos.count; i++) {
+    v.fromBufferAttribute(pos, i).applyMatrix4(mat).sub(mean);
+    const a = [v.x, v.y, v.z];
+    for (let r = 0; r < 3; r++) for (let k = 0; k < 3; k++) c[r * 3 + k] += a[r] * a[k];
+  }
+  // Jacobi 3×3 : vecteurs propres de la covariance.
+  const V = [1, 0, 0, 0, 1, 0, 0, 0, 1];
+  for (let it = 0; it < 30; it++) {
+    let p = 0, q = 1;
+    if (Math.abs(c[2]) > Math.abs(c[p * 3 + q])) { p = 0; q = 2; }
+    if (Math.abs(c[5]) > Math.abs(c[p * 3 + q])) { p = 1; q = 2; }
+    if (Math.abs(c[p * 3 + q]) < 1e-12) break;
+    const th = 0.5 * Math.atan2(2 * c[p * 3 + q], c[q * 3 + q] - c[p * 3 + p]);
+    const cs = Math.cos(th), sn = Math.sin(th);
+    for (let k = 0; k < 3; k++) { // C ← C·J puis Jᵀ·C, V ← V·J
+      const a = c[k * 3 + p], b = c[k * 3 + q];
+      c[k * 3 + p] = cs * a - sn * b; c[k * 3 + q] = sn * a + cs * b;
+    }
+    for (let k = 0; k < 3; k++) {
+      const a = c[p * 3 + k], b = c[q * 3 + k];
+      c[p * 3 + k] = cs * a - sn * b; c[q * 3 + k] = sn * a + cs * b;
+    }
+    for (let k = 0; k < 3; k++) {
+      const a = V[k * 3 + p], b = V[k * 3 + q];
+      V[k * 3 + p] = cs * a - sn * b; V[k * 3 + q] = sn * a + cs * b;
+    }
+  }
+  let m = 0;
+  for (let k = 1; k < 3; k++) if (c[k * 4] < c[m * 4]) m = k;
+  return new THREE.Vector3(V[m], V[3 + m], V[6 + m]).normalize();
+}
 /** Modèle détaillé : pièces instanciées, dimensions (m), rayon de roue, poids de tirage. */
 interface CarModel { parts: Part[]; half: number; halfW: number; height: number; wheelR: number; weight: number }
 
@@ -102,6 +140,7 @@ export class CarRenderer {
     model.updateMatrixWorld(true);
     const S = new THREE.Matrix4().makeScale(scale, scale, scale);
     const parts: Part[] = [];
+    const byWheel = new Map<THREE.Object3D, { part: Part; geo: THREE.BufferGeometry }[]>();
     model.traverse((o) => {
       const m = o as THREE.Mesh;
       if (!m.isMesh) return;
@@ -127,8 +166,23 @@ export class CarRenderer {
         // Roue : géométrie exprimée autour de son pivot, à l'échelle du modèle.
         local = new THREE.Matrix4().makeScale(scale, scale, scale).multiply(new THREE.Matrix4().copy(wheelNode.matrixWorld).invert().multiply(m.matrixWorld));
       }
-      parts.push({ mesh: inst, local, wheel: !!wheelNode, paint, pivot, n: 0 });
+      const part: Part = { mesh: inst, local, wheel: !!wheelNode, paint, pivot, n: 0 };
+      parts.push(part);
+      if (wheelNode) byWheel.set(wheelNode, [...(byWheel.get(wheelNode) ?? []), { part, geo: m.geometry }]);
     });
+    // Roues exportées braquées ou carrossées (essieu ≠ X) : on les redresse, sinon elles
+    // tournent de travers autour de l'axe X. L'essieu est lu sur le pneu (plus grande pièce).
+    for (const list of byWheel.values()) {
+      let big = list[0];
+      for (const it of list) {
+        it.geo.computeBoundingSphere();
+        if (it.geo.boundingSphere!.radius > big.geo.boundingSphere!.radius) big = it;
+      }
+      const axle = axleOf(big.geo, big.part.local);
+      const fix = new THREE.Matrix4().makeRotationFromQuaternion(
+        new THREE.Quaternion().setFromUnitVectors(axle, new THREE.Vector3(Math.sign(axle.x) || 1, 0, 0)));
+      for (const it of list) it.part.local.premultiply(fix);
+    }
     const box = new THREE.Box3().setFromObject(model).applyMatrix4(S);
     const wheels = parts.filter((p) => p.wheel);
     const wheelR = wheels.length ? wheels.reduce((a, p) => a + p.pivot.y, 0) / wheels.length : 0.37;
@@ -137,8 +191,6 @@ export class CarRenderer {
 
   async load(url: string) {
     const base = await this.parts(url, MODEL_SCALE, /^Paint 1/);
-    // Voiture de base : roues dans le repère du nœud (comportement d'origine, mises à l'échelle des silhouettes).
-    for (const p of base.parts) if (p.wheel) p.local = new THREE.Matrix4().makeScale(MODEL_SCALE, MODEL_SCALE, MODEL_SCALE);
     this.models[0].parts = base.parts;
     let list: ModelInfo[] = [];
     try {
