@@ -48,8 +48,9 @@ export function createBuildingMaterial(): THREE.MeshStandardNodeMaterial {
   const base = vertexColor();
 
   const s0 = isStyle(style, 0), s1 = isStyle(style, 1), s2 = isStyle(style, 2), s3 = isStyle(style, 3), s4 = isStyle(style, 4);
-  const bay = s0.mul(3.3).add(s1.mul(3.6)).add(s2.mul(5.5)).add(s3.mul(1.9)).add(s4.mul(7.0));
-  const floorH = s0.mul(3.25).add(s1.mul(2.9)).add(s2.mul(9.0)).add(s3.mul(3.6)).add(s4.mul(6.0));
+  const s5 = isStyle(style, 5); // serre : verrière
+  const bay = s0.mul(3.3).add(s1.mul(3.6)).add(s2.mul(5.5)).add(s3.mul(1.9)).add(s4.mul(7.0)).add(s5.mul(7.0));
+  const floorH = s0.mul(3.25).add(s1.mul(2.9)).add(s2.mul(9.0)).add(s3.mul(3.6)).add(s4.mul(6.0)).add(s5.mul(6.0));
   const winW = s0.mul(0.42).add(s1.mul(0.36)).add(s2.mul(0.22)).add(s3.mul(0.82)).add(s4.mul(0.5));
   const winBottom0 = s0.mul(0.25).add(s1.mul(0.3)).add(s2.mul(0.2)).add(s3.mul(0.12)).add(s4.mul(0.55));
   const winTop = s0.mul(0.86).add(s1.mul(0.8)).add(s2.mul(0.9)).add(s3.mul(0.92)).add(s4.mul(0.85));
@@ -266,14 +267,23 @@ export function createBuildingMaterial(): THREE.MeshStandardNodeMaterial {
     .min(1);
   const ironCol = vec3(0.045, 0.045, 0.05);
   const facadeCol = mix(mix(color, roofColor, isRoof), ornColor, isOrn);
-  m.colorNode = vec4(mix(facadeCol, ironCol, isRail), 1);
+  // Serre : carreaux de verre (reflet du ciel, végétation derrière) sur une ossature de fer peinte en blanc.
+  const gcell = uv().div(vec2(0.5, 0.75));
+  const gfw = max(fwidth(gcell.x), fwidth(gcell.y));
+  const gaa = clamp(gfw, 0.002, 0.5);
+  const paneMask = band(fract(gcell.x), 0.06, 0.94, gaa).mul(band(fract(gcell.y), 0.05, 0.95, gaa));
+  const ribs = float(1).sub(paneMask).mul(float(1).sub(smoothstep(0.15, 0.5, gfw)).mul(0.8).add(0.2));
+  const plants = mix(vec3(0.10, 0.17, 0.10), vec3(0.22, 0.32, 0.18), mx_noise_float(positionWorld.mul(0.7)).mul(0.5).add(0.5));
+  const paneTint = hash(floor(gcell.x).mul(3.7).add(floor(gcell.y).mul(17.3))).mul(0.12).add(0.94);
+  const glassHouse = mix(mix(plants, skyRefl.mul(0.85), fres.mul(0.45).add(isRoof.mul(0.3)).add(0.08).clamp(0, 1)).mul(paneTint), vec3(0.86, 0.88, 0.85), ribs);
+  m.colorNode = vec4(mix(mix(facadeCol, ironCol, isRail), glassHouse, s5), 1);
 
   const texRough = sample('roughness').r;
-  m.roughnessNode = mix(mix(mix(texRough.mul(0.3).add(0.62), float(0.08), windowMask), float(0.75), isRoof), float(0.45), isRail);
+  m.roughnessNode = mix(mix(mix(mix(texRough.mul(0.3).add(0.62), float(0.08), windowMask), float(0.75), isRoof), float(0.45), isRail), float(0.12), s5);
 
   // Relief des matériaux : carte de normales en espace tangent (murs verticaux : T = haut × N, B = haut).
   const nT = sample('normal').xyz.mul(2).sub(1);
-  const isWallN = isWallF.add(isOrn).mul(float(1).sub(windowMask)).mul(float(1).sub(frame));
+  const isWallN = isWallF.add(isOrn).mul(float(1).sub(windowMask)).mul(float(1).sub(frame)).mul(float(1).sub(s5));
   const N = normalWorld;
   const T = normalize(cross(vec3(0, 1, 0), N).add(vec3(1e-4, 0, 0)));
   const bumped = normalize(T.mul(nT.x).add(vec3(0, 1, 0).mul(nT.y)).add(N.mul(nT.z)));
@@ -281,7 +291,7 @@ export function createBuildingMaterial(): THREE.MeshStandardNodeMaterial {
   // Tuiles canal : normale inclinée selon l'ondulation (dérivée du sinus) et ressaut au bas de chaque rang.
   const canalN = normalize(Tr.mul(cos(rm.x.mul(Math.PI * 2 / TW)).mul(-0.45)).add(Br.mul(step(rowF, 0.08).mul(0.5))).add(Nr));
   const roofBump = normalize(mix(Tr.mul(nR.x).add(Br.mul(nR.y)).add(Nr.mul(nR.z)), mix(canalN, Nr, canalFar), terracotta));
-  const nWorld = normalize(mix(mix(N, bumped, isWallN.mul(0.9)), roofBump, slope));
+  const nWorld = normalize(mix(mix(N, bumped, isWallN.mul(0.9)), roofBump, slope.mul(float(1).sub(s5))));
   m.normalNode = normalize(cameraViewMatrix.mul(vec4(nWorld, 0)).xyz);
   m.maskNode = nearMask().and(railKeep.mul(isRail).add(float(1).sub(isRail)).greaterThan(0.5));
   m.metalnessNode = float(0);
@@ -290,7 +300,7 @@ export function createBuildingMaterial(): THREE.MeshStandardNodeMaterial {
   const lit = step(0.55, hash(winSeed.mul(91.7))).mul(float(1).sub(closed));
   const warm = mix(vec3(1.0, 0.72, 0.42), vec3(0.85, 0.9, 1.0), step(0.85, winSeed));
   const shopGlow = ground.mul(1.6);
-  m.emissiveNode = warm.mul(windowMask.mul(lit.add(shopGlow)).mul(nightFactor).mul(isWallF).mul(1.4));
+  m.emissiveNode = warm.mul(windowMask.mul(lit.add(shopGlow)).mul(nightFactor).mul(isWallF).mul(float(1).sub(s5)).mul(1.4));
   return m;
 }
 
