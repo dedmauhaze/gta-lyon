@@ -194,6 +194,11 @@ export function processOsm(json: OverpassJson, i: number, j: number, b: TileBoun
         }
       }
       if (tags.highway) {
+        // Places et esplanades piétonnes (surfaces) : sol minéral, jamais de pelouse forcée ni de plantations.
+        if (tags.area === 'yes' && /^(pedestrian|footway)$/.test(tags.highway) && pts.length >= 8) {
+          addGreen(GREEN.plaza, pts.slice(0, -2));
+          continue;
+        }
         const r = roadOf(tags);
         if (!r) continue;
         for (const piece of clipPolyline(pts, b)) {

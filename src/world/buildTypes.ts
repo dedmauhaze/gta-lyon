@@ -34,7 +34,7 @@ export interface BuiltTile {
   ortho: ImageBitmap | null;
   /** Proche : masque du fleuve 512×512 (255 = eau), pour découper le sol au contour exact des quais. */
   waterMask: Uint8Array | null;
-  /** Espaces verts OSM (256×256) : 255 herbe forcée, 150 parc. */
+  /** Espaces verts OSM (256×256, 2 canaux) : R 255 herbe forcée / 150 parc ; G places piétonnes (255 parc, 128 ville). */
   greenMask: Uint8Array | null;
   /** Minicarte : polylignes de routes et polygones (coordonnées locales). */
   map: { roads: { pts: Float32Array; w: number; c: number }[]; water: Float32Array[]; buildings: Float32Array[] };

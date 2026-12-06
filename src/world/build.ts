@@ -201,8 +201,16 @@ export function greenMask(green: GreenArea[], minX: number, minZ: number, size: 
   if (!green.length) return null;
   const out = new Uint8Array(M * M);
   waterMask(green.filter((a) => a.k === GREEN.park).map((a) => ({ ring: a.pts })), minX, minZ, size, M, 150, out);
-  waterMask(green.filter((a) => a.k !== GREEN.park).map((a) => ({ ring: a.pts })), minX, minZ, size, M, 255, out);
-  return out;
+  waterMask(green.filter((a) => a.k !== GREEN.park && a.k !== GREEN.plaza).map((a) => ({ ring: a.pts })), minX, minZ, size, M, 255, out);
+  // Canal 2 : places piétonnes, sol minéral (255 dans un parc : sable stabilisé ; 128 en ville : dallage).
+  const rg = new Uint8Array(M * M * 2);
+  const plazas = green.filter((a) => a.k === GREEN.plaza);
+  const pm = plazas.length ? waterMask(plazas.map((a) => ({ ring: a.pts })), minX, minZ, size, M, 1) : null;
+  for (let k = 0; k < M * M; k++) {
+    rg[k * 2] = out[k];
+    if (pm?.[k] && out[k] < 255) rg[k * 2 + 1] = out[k] === 150 ? 255 : 128;
+  }
+  return rg;
 }
 
 /** Ajoute un triangle en garantissant une normale vers le haut. */
@@ -1553,7 +1561,7 @@ export function buildProps(roads: RoadData[], buildings: BuildingData[], g: Heig
 // Parc de la Tête d'Or : porte des Enfants du Rhône (OSM way 444795114, segment principal de la grille)
 // et groupe « Centauresse et Faune » (A. Courtet, 1849) juste derrière, sur son massif de fleurs ovale.
 const GATE_A = lonLatToLocal(4.8451414, 45.7773245), GATE_B = lonLatToLocal(4.84527, 45.7771652);
-const STATUE = lonLatToLocal(4.8457, 45.7774);
+const STATUE = lonLatToLocal(4.845693, 45.7774577); // OSM node 1688857918, au centre du massif (way 906810867)
 export const PARK_GATE = {
   x: (GATE_A[0] + GATE_B[0]) / 2, z: (GATE_A[1] + GATE_B[1]) / 2,
   /** Axe de la grille (unitaire), de A vers B. */
@@ -1564,7 +1572,7 @@ export const PARK_STATUE = { x: STATUE[0], z: STATUE[1], yaw: Math.atan2(PARK_GA
 /** Lieux traités à part (modèle dédié) : pas de clôture générique dans ce rayon. */
 export const LANDMARK_CLEAR: [number, number, number][] = [[PARK_GATE.x, PARK_GATE.z, 10.6]];
 /** Pas d'arbre sur le massif de la statue ni dans la porte. */
-export const TREE_CLEAR: [number, number, number][] = [[PARK_STATUE.x, PARK_STATUE.z, 8], [PARK_GATE.x, PARK_GATE.z, 11]];
+export const TREE_CLEAR: [number, number, number][] = [[PARK_STATUE.x, PARK_STATUE.z, 7], [PARK_GATE.x, PARK_GATE.z, 11]];
 export function clearTrees(trees: Float32Array): Float32Array {
   const keep: number[] = [];
   for (let k = 0; k < trees.length; k += 4) {
@@ -1669,13 +1677,8 @@ function buildStatueBase(wall: Geom, g: HeightGrid, collider: ColliderAcc | null
   box(wall, x, z, ux, uz, 0, 0, 1.12, 0.84, y + 0.25, y + 0.85, stone, info);
   box(wall, x, z, ux, uz, 0, 0, 1.2, 0.92, y + 0.85, y + 0.95, stone, info);
   collider && colliderBox(collider, x, y, z, Math.atan2(ux, uz), 1.2, 0.95, -0.3, 2.4);
-  // Massif ovale (≈ 13 × 9 m) de fleurs serrées autour du socle.
-  for (let a = -6.5; a <= 6.5; a += 0.42) for (let b = -4.5; b <= 4.5; b += 0.42) {
-    if ((a / 6.5) ** 2 + (b / 4.5) ** 2 > 1 || (Math.abs(a) < 1.55 && Math.abs(b) < 1.25)) continue;
-    const h = hash01(Math.round(a * 100) * 7919 + Math.round(b * 100));
-    const fx = x + ux * (a + (h - 0.5) * 0.2) - uz * b, fz = z + uz * (a + (h - 0.5) * 0.2) + ux * b;
-    flowers.push(fx, sampleHeight(g, fx, fz), fz, h * 6.28, 0.9 + h * 0.3, 7);
-  }
+  // Le massif de fleurs vient d'OSM (landuse=flowerbed) : planté par plantShrubs.
+  void flowers;
   return [LANDMARK_ID.centauresse, x, y + 0.95, z, yaw];
 }
 
@@ -1806,6 +1809,10 @@ export function plantShrubs(green: GreenArea[], roads: RoadData[], buildings: Bu
     [GREEN.rose]: { sp: 1.1, keep: (_x, _z, r) => r < 0.8, pick: () => SHRUB.rose, s: [0.85, 1.2] },
     [GREEN.flowers]: { sp: 0.55, keep: (_x, _z, r) => r < 0.95, pick: () => SHRUB.flower, s: [0.8, 1.2] },
   };
+  const plazas = green.filter((a) => a.k === GREEN.plaza).map((a) => a.pts);
+  const onPlaza = (x: number, z: number) => plazas.some((p) => pointInPolygon(x, z, p));
+  // Socles des monuments : rien dessous.
+  const onBase = (x: number, z: number) => Math.hypot(x - PARK_STATUE.x, z - PARK_STATUE.z) < 1.6;
   for (const a of green) {
     const sp = spec[a.k];
     if (!sp) continue;
@@ -1818,7 +1825,8 @@ export function plantShrubs(green: GreenArea[], roads: RoadData[], buildings: Bu
       if (out.length >= MAX * 6) return new Float32Array(out);
       const h = (gx * 83492791) ^ (gz * 2654435761) ^ (a.k * 97);
       const x = (gx + 0.1 + hash01(h) * 0.8) * d, z = (gz + 0.1 + hash01(h + 1) * 0.8) * d;
-      if (!sp.keep(x, z, hash01(h + 2)) || !pointInPolygon(x, z, p) || inWater(x, z) || onRoad(x, z, 0.8) || inBuilding(x, z)) continue;
+      if (!sp.keep(x, z, hash01(h + 2)) || !pointInPolygon(x, z, p) || inWater(x, z) || onRoad(x, z, 0.8) || inBuilding(x, z) || onBase(x, z)
+        || (a.k !== GREEN.flowers && a.k !== GREEN.rose && onPlaza(x, z))) continue;
       const s = sp.s[0] + hash01(h + 3) * (sp.s[1] - sp.s[0]);
       out.push(x, sampleHeight(g, x, z), z, hash01(h + 4) * Math.PI * 2, s, sp.pick(hash01(h + 5)));
     }

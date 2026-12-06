@@ -410,9 +410,13 @@ export function createTerrainMaterial(map: THREE.Texture | null, waterMask: THRE
     // Herbe : teinte verte de l'orthophoto, ou espace vert OSM (pelouse, bois : toujours ; parc : sauf allées
     // claires). L'orthophoto de fin de journée est trop sombre pour reconnaître seule les pelouses à l'ombre.
     const orthoGreen = smoothstep(0.015, 0.06, ortho.g.sub(ortho.r.add(ortho.b).mul(0.5)));
-    const gm = grassMask ? texture(grassMask, uv()).r : float(0);
+    const gmt = grassMask ? texture(grassMask, uv()) : vec4(0);
+    const gm = gmt.r;
     const parkGrass = smoothstep(0.45, 0.62, gm).mul(float(1).sub(smoothstep(0.32, 0.45, luminance(ortho))));
-    const green = max(orthoGreen, max(smoothstep(0.8, 0.95, gm), parkGrass));
+    // Places piétonnes (masque ≈ 40/255) : sol minéral (sable stabilisé), jamais de pelouse.
+    const plaza = smoothstep(0.25, 0.45, gmt.g);
+    const parkPlaza = smoothstep(0.7, 0.9, gmt.g);
+    const green = max(orthoGreen, max(smoothstep(0.8, 0.95, gm), parkGrass)).mul(float(1).sub(plaza));
     const grassT = texture(tex('grass', 'color'), p.div(3.0)).rgb;
     const paveT = texture(tex('paving', 'color'), p.div(2.0)).rgb;
     const stoneT = texture(tex('stone', 'color'), positionWorld.xy.add(positionWorld.zy).div(2.5)).rgb;
@@ -420,7 +424,8 @@ export function createTerrainMaterial(map: THREE.Texture | null, waterMask: THRE
     const mineral = vec3(luminance(paveT)).mul(vec3(0.98, 0.96, 0.92)).mul(luminance(ortho).mul(1.2).add(0.55).min(1.25));
     // Pentes raides (berges, talus) : maçonnerie plutôt qu'une orthophoto étirée.
     const steep = float(1).sub(smoothstep(0.55, 0.85, normalWorld.y));
-    const ground = mix(mix(mineral, grass, green), stoneT.mul(0.85), steep);
+    const sand = vec3(0.74, 0.66, 0.52).mul(luminance(paveT).mul(0.5).add(0.62)).mul(mx_noise_float(positionWorld.mul(0.9)).mul(0.08).add(1));
+    const ground = mix(mix(mix(mineral, sand, parkPlaza.mul(0.85)), grass, green), stoneT.mul(0.85), steep);
     // De près : sol texturé ; au loin (vue drone) : orthophoto, plus lisible.
     const far = smoothstep(60, 180, camDist());
     m.colorNode = vec4(mix(ground, orthoSharp, far), 1);

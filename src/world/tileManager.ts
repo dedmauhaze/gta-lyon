@@ -246,7 +246,7 @@ export class TileManager {
     }
     let grassTex: THREE.DataTexture | null = null;
     if (data.greenMask) {
-      grassTex = new THREE.DataTexture(data.greenMask, 256, 256, THREE.RedFormat, THREE.UnsignedByteType);
+      grassTex = new THREE.DataTexture(data.greenMask, 256, 256, THREE.RGFormat, THREE.UnsignedByteType);
       grassTex.magFilter = grassTex.minFilter = THREE.LinearFilter;
       grassTex.wrapS = grassTex.wrapT = THREE.ClampToEdgeWrapping;
       grassTex.needsUpdate = true;
