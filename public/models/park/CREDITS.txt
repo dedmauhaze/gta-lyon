@@ -1,0 +1,2 @@
+Modèles du parc de la Tête d'Or (Sketchfab), licence vérifiée via l'API au téléchargement :
+- centauresse.glb : « Centauresse et Faune » par B.CHAMPIER (champier_bastien), CC Attribution, https://sketchfab.com/3d-models/centauresse-et-faune-3c26331afd9d405696a9b5643b3d0374
