@@ -98,7 +98,8 @@ function buildingOf(tags: Record<string, string>, id: number): Omit<BuildingData
   if (!b || b === 'no' || b === 'roof') return null;
   const r = hash01(id);
   let s = 0;
-  if (['church', 'cathedral', 'chapel', 'basilica', 'religious'].includes(b) || tags.amenity === 'place_of_worship') s = 2;
+  if (b === 'greenhouse' || b === 'glasshouse') s = 5;
+  else if (['church', 'cathedral', 'chapel', 'basilica', 'religious'].includes(b) || tags.amenity === 'place_of_worship') s = 2;
   else if (['house', 'detached', 'semidetached_house', 'terrace', 'bungalow'].includes(b)) s = 1;
   else if (['commercial', 'office', 'retail', 'hospital', 'university', 'school', 'public', 'civic', 'government', 'hotel'].includes(b)) s = 3;
   else if (['industrial', 'warehouse', 'garage', 'garages', 'shed', 'hangar', 'service', 'parking', 'transportation'].includes(b)) s = 4;
@@ -156,6 +157,7 @@ export function processOsm(json: OverpassJson, i: number, j: number, b: TileBoun
   const buildings: BuildingData[] = [];
   const water: number[][] = [];
   const islands: number[][] = [];
+  const guessedIdx: number[] = [];
   const trams: number[][] = [];
   const trees: number[] = [];
   const green: GreenArea[] = [];
@@ -221,8 +223,13 @@ export function processOsm(json: OverpassJson, i: number, j: number, b: TileBoun
         if (!inside(cx, cz)) continue;
         if (signedArea(ring) < 0) ring = reversePts(ring);
         seenBuildings.add(el.id);
+        const guessed = !tags.height && !tags['building:levels'];
+        const area = Math.abs(signedArea(ring));
         // Kiosque, édicule, local technique : sans hauteur connue, une petite emprise ne fait pas une tour de 20 m.
-        if (!tags.height && !tags['building:levels'] && Math.abs(signedArea(ring)) < 30) info.h = Math.min(info.h, 3.5 + info.r);
+        if (guessed && area < 30) info.h = Math.min(info.h, 3.5 + info.r);
+        // Serres : verrière basse, plus haute pour les grands palmariums (Grandes Serres du parc de la Tête d'Or).
+        if (guessed && info.s === 5) info.h = area > 1500 ? 13 : area > 300 ? 8 : 4.5;
+        if (guessed && info.s !== 5) guessedIdx.push(buildings.length);
         buildings.push({ pts: round(ring), ...info });
       } else if (tags.railway === 'tram') {
         for (const piece of clipPolyline(pts, b)) trams.push(round(piece));
@@ -270,5 +277,22 @@ export function processOsm(json: OverpassJson, i: number, j: number, b: TileBoun
       }
     }
   }
+  // Pavillons de parc (buvettes, théâtre de Guignol, abris d'animaux…) sans hauteur connue : un ou deux niveaux,
+  // pas un immeuble lyonnais de 20 m au milieu des pelouses.
+  const parks = green.filter((a) => a.k === GREEN.park);
+  for (const k of guessedIdx) {
+    const bd = buildings[k];
+    const [cx, cz] = centroid(bd.pts);
+    if (parks.some((a) => inRing(cx, cz, a.pts))) bd.h = Math.min(bd.h, 4.5 + bd.r * 2.5);
+  }
   return { v: 1, i, j, roads, buildings, water, islands, trams, trees, green, barriers, gates };
+}
+
+function inRing(x: number, z: number, r: number[]): boolean {
+  let ins = false;
+  for (let i = 0, j = r.length - 2; i < r.length; j = i, i += 2) {
+    const zi = r[i + 1], zj = r[j + 1];
+    if ((zi > z) !== (zj > z) && x < ((r[j] - r[i]) * (z - zi)) / (zj - zi) + r[i]) ins = !ins;
+  }
+  return ins;
 }

@@ -274,6 +274,8 @@ const WALL_PALETTE: Record<number, number[][]> = {
   2: [[0.80, 0.76, 0.68], [0.74, 0.70, 0.64]],
   3: [[0.70, 0.72, 0.74], [0.82, 0.82, 0.80], [0.55, 0.58, 0.62], [0.90, 0.90, 0.88]],
   4: [[0.62, 0.60, 0.58], [0.70, 0.66, 0.60], [0.55, 0.56, 0.58]],
+  // Serres : verre sur ossature métallique (le shader dessine les vitres).
+  5: [[0.86, 0.9, 0.88]],
 };
 const ROOF_SLATE = [0.32, 0.34, 0.38];
 const ROOF_TILE = [0.62, 0.32, 0.22];
@@ -567,11 +569,11 @@ export function buildBuildings(list: BuildingData[], g: HeightGrid, collider: Co
     }
 
     // Toiture : brisis « à la lyonnaise » (mansarde) ou croupe, sinon toit plat.
-    const pitched = b.s === 1 || (b.s === 0 && b.h > 9);
+    const pitched = b.s === 1 || b.s === 5 || (b.s === 0 && b.h > 9);
     let inner: number[] | null = null;
     let rise = 0, insetD = 0;
     if (pitched) {
-      for (const d of [2.6, 1.8, 1.2]) { inner = insetRing(ring, d); if (inner) { rise = b.s === 1 ? d * 0.9 : d * 1.1; insetD = d; break; } }
+      for (const d of [2.6, 1.8, 1.2]) { inner = insetRing(ring, d); if (inner) { rise = b.s === 1 ? d * 0.9 : b.s === 5 ? d * 1.5 : d * 1.1; insetD = d; break; } }
     }
     const roofColor = b.s === 1 || (b.s === 0 && b.r > 0.55) ? ROOF_TILE : b.s === 0 ? ROOF_SLATE : ROOF_FLAT;
     const rc = roofColor.map((v) => v * (0.9 + b.r * 0.2));
