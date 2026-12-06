@@ -38,7 +38,7 @@ relation["waterway"="riverbank"](${bb});
 way["railway"="tram"](${bb});
 node["natural"="tree"](${bb});
 way["leisure"~"^(park|garden)$"](${bb});
-way["landuse"~"^(forest|grass|meadow|village_green|recreation_ground)$"](${bb});
+way["landuse"~"^(forest|grass|meadow|village_green|recreation_ground|flowerbed)$"](${bb});
 way["natural"~"^(wood|scrub|tree_row)$"](${bb});
 relation["leisure"="park"](${bb});
 relation["natural"="wood"](${bb});
@@ -61,6 +61,9 @@ const num = (v: string | undefined): number | undefined => {
 };
 
 function greenKind(t: Record<string, string>): number | undefined {
+  // Roseraies (garden:type=rosarium) et massifs de fleurs : plantations basses denses.
+  if (t['garden:type'] === 'rosarium' || t.plant === 'rose') return GREEN.rose;
+  if (t.landuse === 'flowerbed') return GREEN.flowers;
   if (t.natural === 'wood' || t.landuse === 'forest') return GREEN.wood;
   if (t.natural === 'scrub') return GREEN.scrub;
   if (t.leisure === 'park' || t.leisure === 'garden') return GREEN.park;

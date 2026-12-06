@@ -52,7 +52,7 @@ export const BARRIER = { railings: 0, wall: 1, hedge: 2 } as const;
 export interface BarrierData { k: number; pts: number[]; h?: number }
 
 /** Nature d'un espace vert OSM. */
-export const GREEN = { park: 0, wood: 1, scrub: 2, grass: 3 } as const;
+export const GREEN = { park: 0, wood: 1, scrub: 2, grass: 3, rose: 4, flowers: 5 } as const;
 export interface GreenArea { k: number; pts: number[] }
 
 export const ROAD_CLASS = {
