@@ -14,6 +14,10 @@ const WHEELS: [number, number, number][] = [
 const MASS = 1350;
 const MAX_FORCE = 9000;
 const MAX_SPEED = 52; // m/s ≈ 187 km/h
+const IDLE = 850;
+const REDLINE = 6300;
+/** Vitesse (m/s) atteinte au régime maximal sur chaque rapport. */
+const GEAR_TOP = [13, 21, 30, 39, 48, 58];
 const BRAKE = 120;
 /** Décélération visée au freinage franc (m/s²), complétée par une aide si les pneus n'y suffisent pas. */
 const BRAKE_DECEL = 9;
@@ -215,7 +219,13 @@ export class Car {
   private steer = 0;
   speed = 0; // m/s, signé
   rpm = 900;
+  /** Rapport engagé (boîte auto 6 rapports) et charge moteur 0..1 : servent au son. */
+  gear = 1;
+  load = 0;
   braking = false;
+  /** Pédale filtrée : un appui bref passe les rapports tôt, un appui long fait monter dans les tours. */
+  private pedal = 0;
+  private shiftT = 0;
 
   constructor(private world: RAPIER.World, R: typeof RAPIER, scene: THREE.Scene) {
     const bodyDesc = R.RigidBodyDesc.dynamic().setLinearDamping(0.05).setAngularDamping(1.2).setCanSleep(false).setCcdEnabled(true);
@@ -311,14 +321,38 @@ export class Car {
       c.setWheelBrake(k, brake * (front ? 0.6 : 0.4) + (!front && input.handbrake ? 60 : 0));
       c.setWheelFrictionSlip(k, !front && input.handbrake ? 1.1 : front ? 2.6 : 2.4);
     }
-    // Régime moteur simulé (boîte auto 6 rapports).
-    const ratios = [0, 9, 15, 22, 30, 40, 60];
+    this.updateGearbox(throttle, v, dt);
+  }
+
+  /**
+   * Régime simulé d'une boîte automatique : rapports fixes (régime ∝ vitesse), passage montant plus
+   * tard quand on accélère longtemps, rétrogradage au ralentissement, patinage d'embrayage au démarrage
+   * et brève chute de régime pendant chaque passage.
+   */
+  private updateGearbox(throttle: number, v: number, dt: number) {
     const sp = Math.abs(v);
-    let gear = 1;
-    while (gear < 6 && sp > ratios[gear]) gear++;
-    const lo = ratios[gear - 1], hi = ratios[gear];
-    const targetRpm = 900 + ((sp - lo) / (hi - lo)) * 5200 * (gear === 1 ? 1 : 0.75) + (gear > 1 ? 1300 : 0) + Math.abs(throttle) * 400;
-    this.rpm += (Math.min(6800, targetRpm) - this.rpm) * Math.min(1, dt * 6);
+    // Charge : accélérateur en marche avant, ou marche arrière (frein à l'arrêt) ; pas en freinant.
+    const want = (throttle > 0 && v > -0.8) || (throttle < 0 && v < 0.8) ? Math.abs(throttle) : 0;
+    this.pedal += (want - this.pedal) * Math.min(1, dt * (want > this.pedal ? 1.2 : 4));
+    this.load += (want - this.load) * Math.min(1, dt * 12);
+    const top = GEAR_TOP[this.gear - 1];
+    const wheelRpm = (sp / top) * REDLINE;
+    this.shiftT = Math.max(0, this.shiftT - dt);
+    if (this.shiftT === 0) {
+      const up = 2300 + 3700 * this.pedal ** 1.5;
+      const down = 1250 + 1900 * this.pedal ** 2;
+      if (this.gear < GEAR_TOP.length && wheelRpm > up) { this.gear++; this.shiftT = 0.3; }
+      else if (this.gear > 1 && wheelRpm < down) { this.gear--; this.shiftT = 0.25; }
+    }
+    const geared = (sp / GEAR_TOP[this.gear - 1]) * REDLINE;
+    // Convertisseur de couple : le moteur monte dans les tours avant que la voiture n'avance.
+    const slipRpm = this.gear === 1 ? IDLE + this.load * 2200 * Math.max(0, 1 - sp / 7) : IDLE;
+    let target = Math.max(geared, slipRpm, IDLE);
+    if (this.load < 0.05 && sp < 0.5) target = IDLE;
+    target = Math.min(REDLINE + 250, target);
+    // Montée vive sous charge, retombée plus lente (inertie du volant moteur).
+    const rate = target > this.rpm ? (this.shiftT > 0 ? 9 : 7) : this.shiftT > 0 ? 14 : 5;
+    this.rpm += (target - this.rpm) * Math.min(1, dt * rate);
   }
 
   private grounded(): boolean {

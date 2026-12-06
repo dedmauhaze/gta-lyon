@@ -1,10 +1,16 @@
 {
  "credits": [
   {
-   "title": "Seat Ibiza - engine and exhaust sound (YouTube nfhooHn6Mqw).opus",
-   "artist": "Dj BBL (YouTube)",
+   "title": "Hyundai i30 - engine and exhaust sound (YouTube UMEzIFEhfjo).opus",
+   "artist": "MarcinGP (YouTube)",
    "license": "CC BY 3.0",
-   "url": "https://commons.wikimedia.org/wiki/File:Seat_Ibiza_-_engine_and_exhaust_sound_(YouTube_nfhooHn6Mqw).opus"
+   "url": "https://commons.wikimedia.org/wiki/File:Hyundai_i30_-_engine_and_exhaust_sound_(YouTube_UMEzIFEhfjo).opus"
+  },
+  {
+   "title": "Car on cobblestone.ogg",
+   "artist": "inconnu (Commons)",
+   "license": "Public domain",
+   "url": "https://commons.wikimedia.org/wiki/File:Car_on_cobblestone.ogg"
   },
   {
    "title": "Sunday in the city street noise1.ogg",
@@ -23,67 +29,109 @@
    "artist": "Gravity Sound",
    "license": "CC BY 4.0",
    "url": "https://commons.wikimedia.org/wiki/File:Glass_breaking_(Gravity_Sound).wav"
+  },
+  {
+   "title": "Car tire squeal skid loop (tires_squal_loop.wav)",
+   "artist": "audible-edge (Tom Haigh), soumis par qubodup",
+   "license": "CC BY 3.0",
+   "url": "https://opengameart.org/content/car-tire-squeal-skid-loop"
   }
  ],
  "city": "city.flac",
  "engineOn": [
   {
    "file": "engine-idle.flac",
-   "rpm": 906
+   "rpm": 937
   },
   {
-   "file": "engine-on-2900.flac",
-   "rpm": 2900
+   "file": "engine-off-2000.flac",
+   "rpm": 2000
   },
   {
-   "file": "engine-on-3200.flac",
-   "rpm": 3200
-  },
-  {
-   "file": "engine-on-3450.flac",
-   "rpm": 3450
-  },
-  {
-   "file": "engine-on-3750.flac",
-   "rpm": 3750
-  },
-  {
-   "file": "engine-on-4050.flac",
-   "rpm": 4050
-  },
-  {
-   "file": "engine-on-4350.flac",
-   "rpm": 4350
-  },
-  {
-   "file": "engine-on-4600.flac",
-   "rpm": 4600
-  }
- ],
- "engineOff": [
-  {
-   "file": "engine-idle.flac",
-   "rpm": 906
-  },
-  {
-   "file": "engine-off-2200.flac",
-   "rpm": 2200
-  },
-  {
-   "file": "engine-off-2500.flac",
-   "rpm": 2500
+   "file": "engine-off-2400.flac",
+   "rpm": 2400
   },
   {
    "file": "engine-off-2800.flac",
    "rpm": 2800
   },
   {
-   "file": "engine-off-3050.flac",
-   "rpm": 3050
+   "file": "engine-on-3200.flac",
+   "rpm": 3200
   },
   {
-   "file": "engine-off-3350.flac",
-   "rpm": 3350
+   "file": "engine-on-3600.flac",
+   "rpm": 3600
+  },
+  {
+   "file": "engine-on-4000.flac",
+   "rpm": 4000
+  },
+  {
+   "file": "engine-on-4400.flac",
+   "rpm": 4400
+  },
+  {
+   "file": "engine-on-4800.flac",
+   "rpm": 4800
+  },
+  {
+   "file": "engine-on-5200.flac",
+   "rpm": 5200
+  },
+  {
+   "file": "engine-on-5600.flac",
+   "rpm": 5600
+  },
+  {
+   "file": "engine-on-6000.flac",
+   "rpm": 6000
+  }
+ ],
+ "engineOff": [
+  {
+   "file": "engine-idle.flac",
+   "rpm": 937
+  },
+  {
+   "file": "engine-off-2000.flac",
+   "rpm": 2000
+  },
+  {
+   "file": "engine-off-2400.flac",
+   "rpm": 2400
+  },
+  {
+   "file": "engine-off-2800.flac",
+   "rpm": 2800
+  },
+  {
+   "file": "engine-off-3200.flac",
+   "rpm": 3200
+  },
+  {
+   "file": "engine-off-3600.flac",
+   "rpm": 3600
+  },
+  {
+   "file": "engine-off-4000.flac",
+   "rpm": 4000
+  },
+  {
+   "file": "engine-off-4400.flac",
+   "rpm": 4400
+  },
+  {
+   "file": "engine-off-4800.flac",
+   "rpm": 4800
+  },
+  {
+   "file": "engine-off-5200.flac",
+   "rpm": 5200
+  },
+  {
+   "file": "engine-off-5600.flac",
+   "rpm": 5600
   }
  ],
  "impact": [
@@ -91,5 +139,7 @@
  ],
  "glass": [
   "glass-1.flac"
- ]
+ ],
+ "roll": "roll.flac",
+ "tyres": "tyres.flac"
 }

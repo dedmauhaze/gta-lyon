@@ -1,13 +1,13 @@
 /**
  * Son du véhicule à partir d'enregistrements réels sous licence libre (voir public/audio/CREDITS.md).
  *
- * Moteur : deux jeux de boucles enregistrées et accordées (scripts/audio/engine.py), « en charge »
+ * Moteur : deux jeux de boucles recomposées à partir de coups de gaz enregistrés (scripts/audio/sweep.py), « en charge »
  * (accélération) et « hors charge » (lâcher de pédale, frein moteur), chacun à plusieurs régimes.
  * On fond les deux boucles qui encadrent le régime, et les deux jeux selon la charge ; coupure brève
- * de charge aux passages de rapports. Ambiance de ville enregistrée.
+ * de charge aux passages de rapports, rupteur. Ambiance de ville et roulement enregistrés.
  * Chocs : enregistrements de coups sur du métal et de verre brisé, joués plus graves pour l'échelle
- * d'une caisse, sur un impact sourd synthétisé. Vent et roulement (pavés) enregistrés si le manifeste
- * les fournit. Le crissement des pneus reste synthétisé (aucun enregistrement libre trouvé sur Commons).
+ * d'une caisse, sur un impact sourd synthétisé. Crissement des pneus enregistré (OpenGameArt), synthétisé en secours
+ * si le manifeste ne le fournit pas. Souffle d'air synthétisé.
  */
 
 interface EngineSample { file: string; rpm: number }
@@ -36,6 +36,8 @@ export interface AudioState {
   throttle: number; // -1..1
   speed: number; // m/s, signé (avant > 0)
   slip: number; // 0..1, glisse des pneus
+  load?: number; // 0..1, charge moteur (accélérateur filtré)
+  gear?: number; // rapport engagé
   velocity?: Vec3; // m/s, monde : sert à détecter les chocs
   position?: Vec3; // pour ignorer les téléportations (R)
 }
@@ -51,11 +53,13 @@ class Bank {
     let i = 0;
     while (i < L.length - 2 && rpm > L[i + 1].rpm) i++;
     const a = L[i], b = L[Math.min(i + 1, L.length - 1)];
-    const k = a === b ? 0 : Math.min(1, Math.max(0, (rpm - a.rpm) / (b.rpm - a.rpm)));
+    // Fondu en échelle logarithmique (hauteur perçue) ; chaque boucle reste exactement au régime
+    // demandé : sans cela, deux boucles à des hauteurs différentes se superposent (son « faux »).
+    const k = a === b ? 0 : Math.min(1, Math.max(0, Math.log(rpm / a.rpm) / Math.log(b.rpm / a.rpm)));
     for (const l of L) {
       const w = l === a ? Math.cos(k * Math.PI / 2) : l === b ? Math.sin(k * Math.PI / 2) : 0;
       l.gain.gain.setTargetAtTime(w, t, 0.03);
-      l.src.playbackRate.setTargetAtTime(Math.min(1.6, Math.max(0.5, rpm / l.rpm)), t, 0.02);
+      l.src.playbackRate.setTargetAtTime(Math.min(3, Math.max(0.35, rpm / l.rpm)), t, 0.02);
     }
   }
 }
@@ -80,7 +84,7 @@ export class EngineAudio {
   private ready = false;
   // Suivi pour les passages de rapports et les chocs.
   private lastT = 0;
-  private lastRpm = 0;
+  private lastGear = 1;
   private shiftUntil = 0;
   private lastVel: Vec3 | null = null;
   private lastPos: Vec3 | null = null;
@@ -153,19 +157,43 @@ export class EngineAudio {
     };
     this.rush = make('lowpass', 400, 0.3);
     this.rumble = make('lowpass', 140, 0.7);
-    // Crissement : trois résonances étroites (bande de roulement qui vibre), légèrement désaccordées.
+    // Crissement : la gomme « colle-glisse » sur le bitume. Résonances de la bande de roulement
+    // dont la hauteur et l'intensité fluctuent au hasard (bruit très lent), plus un frottement large.
     const gain = ctx.createGain();
     gain.gain.value = 0;
     gain.connect(this.master);
+    const wobble = (hz: number, depth: number) => {
+      const lp = ctx.createBiquadFilter();
+      lp.type = 'lowpass';
+      lp.frequency.value = hz;
+      const g = ctx.createGain();
+      g.gain.value = depth;
+      source().connect(lp).connect(g);
+      return g;
+    };
+    const chatter = ctx.createGain(); // amplitude irrégulière (à-coups d'adhérence)
+    chatter.gain.value = 0.6;
+    wobble(9, 1.6).connect(chatter.gain);
+    chatter.connect(gain);
     const src = source();
-    const bands = [1, 1.47, 2.13].map((m) => {
+    const bands = [1, 1.52, 2.4].map((m, i) => {
       const b = ctx.createBiquadFilter();
       b.type = 'bandpass';
-      b.frequency.value = 820 * m;
-      b.Q.value = 22;
-      src.connect(b).connect(gain);
+      b.frequency.value = 900 * m;
+      b.Q.value = 9 - i * 2;
+      wobble(4 + i * 1.5, 55 * m).connect(b.frequency);
+      const g = ctx.createGain();
+      g.gain.value = [1, 0.55, 0.3][i];
+      src.connect(b).connect(g).connect(chatter);
       return b;
     });
+    const scrub = ctx.createBiquadFilter();
+    scrub.type = 'bandpass';
+    scrub.frequency.value = 2600;
+    scrub.Q.value = 0.9;
+    const sg = ctx.createGain();
+    sg.gain.value = 0.25;
+    source().connect(scrub).connect(sg).connect(chatter);
     this.squeal = { gain, bands };
   }
 
@@ -225,24 +253,27 @@ export class EngineAudio {
     this.master.gain.setTargetAtTime(this.muted ? 0 : MASTER, t, 0.15);
     this.detectImpact(s, t, dt);
     if (this.muted) return;
-    if (this.ready) this.updateEngine(s, t, dt);
+    if (this.ready) this.updateEngine(s, t);
     this.updateNoise(s, t);
   }
 
-  private updateEngine(s: AudioState, t: number, dt: number) {
+  private updateEngine(s: AudioState, t: number) {
     const rpm = Math.max(700, s.rpm);
-    // Charge : accélérateur en marche avant, ou « frein » qui sert de marche arrière à l'arrêt.
-    let load = s.throttle > 0 ? s.throttle : s.speed < 0.8 ? -s.throttle : 0;
-    // Passage de rapport : chute rapide du régime sous charge → coupure brève de la charge.
-    if (dt > 0 && dt < 0.1 && (this.lastRpm - rpm) / dt > 3500 && load > 0.2) this.shiftUntil = t + 0.14;
-    this.lastRpm = rpm;
-    if (t < this.shiftUntil) load *= 0.15;
+    // Charge : fournie par la boîte (accélérateur filtré), sinon déduite de l'accélérateur.
+    let load = s.load ?? (s.throttle > 0 ? s.throttle : s.speed < 0.8 ? -s.throttle : 0);
+    // Passage montant sous charge : coupure brève de l'injection, comme une vraie boîte.
+    const gear = s.gear ?? 1;
+    if (gear > this.lastGear && load > 0.2) this.shiftUntil = t + 0.16;
+    this.lastGear = gear;
+    if (t < this.shiftUntil) load *= 0.1;
+    // Rupteur : coupures rapides de l'allumage en butée de régime.
+    if (rpm > 6150 && load > 0.5 && Math.floor(t * 11) % 2 === 0) load *= 0.2;
 
     this.on.update(rpm, t);
     this.off.update(rpm, t);
     // Au ralenti, les deux jeux jouent la même boucle : seule la charge à régime élevé les distingue.
-    this.on.bus.gain.setTargetAtTime(Math.sin(load * Math.PI / 2), t, load > 0.5 ? 0.05 : 0.09);
-    this.off.bus.gain.setTargetAtTime(Math.cos(load * Math.PI / 2) * 0.45, t, 0.09);
+    this.on.bus.gain.setTargetAtTime(Math.sin(load * Math.PI / 2), t, load > 0.5 ? 0.025 : 0.06);
+    this.off.bus.gain.setTargetAtTime(Math.cos(load * Math.PI / 2) * 0.45, t, 0.06);
     const r = Math.min(1, rpm / 6500);
     this.engineBus.gain.setTargetAtTime(0.5 + r * 0.35, t, 0.08);
     this.loadFilter.frequency.setTargetAtTime(1600 + load * 3200 + rpm * 0.4, t, 0.08);
@@ -252,11 +283,11 @@ export class EngineAudio {
     const sp = Math.abs(s.speed);
     const v = Math.min(1, sp / 45);
     if (this.squeal && !this.tyres) {
-      const g = s.slip * Math.min(1, sp / 5);
-      // Amplitude légèrement irrégulière : une vraie gomme « accroche » par à-coups.
-      this.squeal.gain.gain.setTargetAtTime(g * (1.4 + Math.random() * 0.5), t, 0.04);
-      const f = 760 + s.slip * 260 + v * 120;
-      this.squeal.bands.forEach((b, i) => b.frequency.setTargetAtTime(f * [1, 1.47, 2.13][i] * (1 + Math.sin(t * (17 + i * 6)) * 0.012), t, 0.03));
+      // Seuil progressif : une légère dérive ne crisse presque pas, une vraie glisse oui.
+      const g = Math.max(0, s.slip - 0.08) ** 1.3 * Math.min(1, sp / 5);
+      this.squeal.gain.gain.setTargetAtTime(g * 1.1, t, 0.06);
+      const f = 820 + s.slip * 220 + v * 90;
+      this.squeal.bands.forEach((b, i) => b.frequency.setTargetAtTime(f * [1, 1.52, 2.4][i], t, 0.08));
     }
     if (this.rush && !this.wind) {
       this.rush.gain.gain.setTargetAtTime(v * v * 0.6 + v * 0.06, t, 0.25);
@@ -266,13 +297,15 @@ export class EngineAudio {
     this.rumble?.gain.gain.setTargetAtTime(Math.min(1, sp / 25) * (this.roll ? 0.25 : 0.5), t, 0.2);
     this.rumble?.band.frequency.setTargetAtTime(90 + v * 140, t, 0.3);
     if (this.roll) {
-      this.roll.gain.gain.setTargetAtTime(Math.min(1, sp / 20) * 0.35, t, 0.2);
+      this.roll.gain.gain.setTargetAtTime(Math.min(1, sp / 22) ** 1.5 * 0.3, t, 0.2);
       this.roll.src.playbackRate.setTargetAtTime(0.7 + v * 0.6, t, 0.3);
     }
     if (this.tyres) {
-      const g = s.slip * Math.min(1, sp / 6);
-      this.tyres.gain.gain.setTargetAtTime(g * 0.5, t, 0.05);
-      this.tyres.src.playbackRate.setTargetAtTime(0.85 + s.slip * 0.25, t, 0.1);
+      // Crissement enregistré : seuil progressif (une légère dérive reste quasi muette), un peu plus
+      // aigu et plus fort quand la glisse augmente.
+      const g = Math.max(0, s.slip - 0.08) ** 1.2 * Math.min(1, sp / 6);
+      this.tyres.gain.gain.setTargetAtTime(g * 0.6, t, 0.06);
+      this.tyres.src.playbackRate.setTargetAtTime(0.9 + s.slip * 0.15 + v * 0.05, t, 0.1);
     }
     if (this.wind) {
       this.wind.gain.gain.setTargetAtTime(v * v * 0.5, t, 0.2);
