@@ -4,6 +4,7 @@ import { FAR_RADIUS, NEAR_RADIUS, WORLD_BOUNDS } from '../config.ts';
 import { lonLatToLocal, tileKey, tileOf } from '../geo.ts';
 import type { BuiltTile, GeomArrays } from './buildTypes.ts';
 import type { WorkerRequest, WorkerResponse } from './tileWorker.ts';
+import { loadKit, type KitPrefabs } from '../render/kit.ts';
 import { createParkedCarGeometries, createParkedCarMaterial, createPropGeometries, createPropMaterials } from '../render/props.ts';
 
 /** Type de mobilier « voiture garée » (PROP.car côté construction). */
@@ -86,6 +87,36 @@ export class TileManager {
       const w = new Worker(new URL('./tileWorker.ts', import.meta.url), { type: 'module' });
       w.onmessage = (ev: MessageEvent<WorkerResponse>) => this.onMessage(ev.data);
       this.workers.push(w);
+    }
+    loadKit(undefined, anisotropy).then((k) => {
+      this.kit = k;
+      for (const t of this.tiles.values()) if (t.lod === 'near') { this.addKit(t.group, t.data.props); this.applyPhoto(t.group); }
+    }).catch((err) => console.warn('[mobilier] kit indisponible', err));
+  }
+
+  private kit: KitPrefabs | null = null;
+  /** Mobilier du kit CC0 (corbeilles, arceaux, bornes incendie, abris) : un InstancedMesh par gabarit et matériau. */
+  private addKit(group: THREE.Group, props: Float32Array) {
+    if (!this.kit || group.userData.kit) return;
+    group.userData.kit = true;
+    const mtx = new THREE.Matrix4(), q = new THREE.Quaternion(), one = new THREE.Vector3(1, 1, 1), p = new THREE.Vector3(), up = new THREE.Vector3(0, 1, 0);
+    for (const [type, parts] of this.kit) {
+      const idx: number[] = [];
+      for (let o = 0; o < props.length; o += 5) if (props[o + 4] === type) idx.push(o);
+      if (!idx.length) continue;
+      for (const part of parts) {
+        const inst = new THREE.InstancedMesh(part.geometry, part.material, idx.length);
+        idx.forEach((o, n) => {
+          q.setFromAxisAngle(up, props[o + 3]);
+          p.set(props[o], props[o + 1], props[o + 2]);
+          inst.setMatrixAt(n, mtx.compose(p, q, one));
+        });
+        inst.castShadow = true;
+        inst.receiveShadow = true;
+        inst.computeBoundingSphere();
+        inst.name = 'props';
+        group.add(inst);
+      }
     }
   }
 
@@ -268,7 +299,7 @@ export class TileManager {
     // Mobilier urbain : un InstancedMesh par type.
     const nProps = data.props.length / 5;
     if (nProps) {
-      const counts = [0, 0, 0, 0, 0];
+      const counts = new Array(16).fill(0);
       for (let k = 0; k < nProps; k++) counts[data.props[k * 5 + 4]]++;
       const mtx = new THREE.Matrix4(), q = new THREE.Quaternion(), one = new THREE.Vector3(1, 1, 1), p = new THREE.Vector3();
       const up = new THREE.Vector3(0, 1, 0);
@@ -308,6 +339,7 @@ export class TileManager {
       collider = this.world.createCollider(desc);
     }
 
+    if (data.lod === 'near') this.addKit(group, data.props);
     this.applyPhoto(group);
     this.root.add(group);
     this.tiles.set(data.key, { key: data.key, i: data.i, j: data.j, lod: data.lod, group, terrainMat, texture, collider, data });
@@ -322,6 +354,7 @@ export class TileManager {
     }
     // Mobilier (géométries partagées : on ne libère que les instances).
     for (const o of t.group.children.filter((c) => c.name === 'props')) { (o as THREE.InstancedMesh).dispose(); t.group.remove(o); }
+    t.group.userData.kit = false;
     t.lod = 'far';
   }
 
