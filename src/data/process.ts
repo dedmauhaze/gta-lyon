@@ -1,6 +1,6 @@
 import { lonLatToLocal, type TileBounds } from '../geo.ts';
 import { centroid, clipPolygon, clipPolyline, signedArea } from './clip.ts';
-import { GREEN, ROAD_CLASS, type BuildingData, type GreenArea, type RoadData, type TileData } from './types.ts';
+import { BARRIER, GREEN, ROAD_CLASS, type BarrierData, type BuildingData, type GreenArea, type RoadData, type TileData } from './types.ts';
 
 /** Éléments Overpass (`out geom`). */
 interface OsmNode { type: 'node'; id: number; lat: number; lon: number; tags?: Record<string, string> }
@@ -43,6 +43,8 @@ way["natural"~"^(wood|scrub|tree_row)$"](${bb});
 relation["leisure"="park"](${bb});
 relation["natural"="wood"](${bb});
 relation["landuse"="forest"](${bb});
+way["barrier"~"^(fence|railings|wall|hedge|city_wall)$"](${bb});
+node["barrier"="gate"](${bb});
 );out geom qt;`;
 }
 
@@ -159,6 +161,8 @@ export function processOsm(json: OverpassJson, i: number, j: number, b: TileBoun
   };
   const inside = (x: number, z: number) => x >= b.minX && x < b.maxX && z >= b.minZ && z < b.maxZ;
   const seenBuildings = new Set<number>();
+  const barriers: BarrierData[] = [];
+  const gates: number[] = [];
 
   for (const el of json.elements) {
     const tags = el.tags ?? {};
@@ -166,12 +170,26 @@ export function processOsm(json: OverpassJson, i: number, j: number, b: TileBoun
       if (tags.natural === 'tree') {
         const [x, z] = lonLatToLocal(el.lon, el.lat);
         if (inside(x, z)) trees.push(Math.round(x * 10) / 10, Math.round(z * 10) / 10);
+      } else if (tags.barrier === 'gate') {
+        const [x, z] = lonLatToLocal(el.lon, el.lat);
+        if (inside(x, z)) gates.push(Math.round(x * 10) / 10, Math.round(z * 10) / 10);
       }
       continue;
     }
     if (el.type === 'way') {
       if (!el.geometry || el.geometry.length < 2) continue;
       const pts = toLocal(el.geometry);
+      // Clôtures : grille (fence, railings), mur, haie. Indépendant des autres attributs (un contour de parc
+      // peut porter à la fois leisure=park et barrier=fence).
+      if (tags.barrier && /^(fence|railings|wall|hedge|city_wall)$/.test(tags.barrier)) {
+        const k = tags.barrier === 'hedge' ? BARRIER.hedge : tags.barrier === 'wall' || tags.barrier === 'city_wall' ? BARRIER.wall : BARRIER.railings;
+        const h = num(tags.height);
+        for (const piece of clipPolyline(pts, b)) {
+          const bar: BarrierData = { k, pts: round(piece) };
+          if (h && h > 0.3 && h < 8) bar.h = h;
+          barriers.push(bar);
+        }
+      }
       if (tags.highway) {
         const r = roadOf(tags);
         if (!r) continue;
@@ -233,5 +251,5 @@ export function processOsm(json: OverpassJson, i: number, j: number, b: TileBoun
       }
     }
   }
-  return { v: 1, i, j, roads, buildings, water, trams, trees, green };
+  return { v: 1, i, j, roads, buildings, water, trams, trees, green, barriers, gates };
 }

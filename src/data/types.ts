@@ -41,7 +41,15 @@ export interface TileData {
   trees: number[];
   /** Espaces verts (anneaux extérieurs découpés à la tuile) : k = GREEN.* */
   green?: GreenArea[];
+  /** Clôtures (polylignes découpées à la tuile) : k = BARRIER.* */
+  barriers?: BarrierData[];
+  /** Portails (barrier=gate) [x0, z0, ...]. */
+  gates?: number[];
 }
+
+/** Nature d'une clôture OSM : grille en fer, mur, haie. */
+export const BARRIER = { railings: 0, wall: 1, hedge: 2 } as const;
+export interface BarrierData { k: number; pts: number[]; h?: number }
 
 /** Nature d'un espace vert OSM. */
 export const GREEN = { park: 0, wood: 1, scrub: 2, grass: 3 } as const;
