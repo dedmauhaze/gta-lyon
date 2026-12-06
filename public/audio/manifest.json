@@ -29,6 +29,12 @@
    "artist": "Gravity Sound",
    "license": "CC BY 4.0",
    "url": "https://commons.wikimedia.org/wiki/File:Glass_breaking_(Gravity_Sound).wav"
+  },
+  {
+   "title": "Car tire squeal skid loop (tires_squal_loop.wav)",
+   "artist": "audible-edge (Tom Haigh), soumis par qubodup",
+   "license": "CC BY 3.0",
+   "url": "https://opengameart.org/content/car-tire-squeal-skid-loop"
   }
  ],
  "city": "city.flac",
@@ -134,5 +140,6 @@
  "glass": [
   "glass-1.flac"
  ],
- "roll": "roll.flac"
+ "roll": "roll.flac",
+ "tyres": "tyres.flac"
 }

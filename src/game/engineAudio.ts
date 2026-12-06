@@ -6,8 +6,8 @@
  * On fond les deux boucles qui encadrent le régime, et les deux jeux selon la charge ; coupure brève
  * de charge aux passages de rapports, rupteur. Ambiance de ville et roulement enregistrés.
  * Chocs : enregistrements de coups sur du métal et de verre brisé, joués plus graves pour l'échelle
- * d'une caisse, sur un impact sourd synthétisé. Vent et roulement (pavés) enregistrés si le manifeste
- * les fournit. Le crissement des pneus reste synthétisé (aucun enregistrement libre trouvé sur Commons).
+ * d'une caisse, sur un impact sourd synthétisé. Crissement des pneus enregistré (OpenGameArt), synthétisé en secours
+ * si le manifeste ne le fournit pas. Souffle d'air synthétisé.
  */
 
 interface EngineSample { file: string; rpm: number }
@@ -301,9 +301,11 @@ export class EngineAudio {
       this.roll.src.playbackRate.setTargetAtTime(0.7 + v * 0.6, t, 0.3);
     }
     if (this.tyres) {
-      const g = s.slip * Math.min(1, sp / 6);
-      this.tyres.gain.gain.setTargetAtTime(g * 0.5, t, 0.05);
-      this.tyres.src.playbackRate.setTargetAtTime(0.85 + s.slip * 0.25, t, 0.1);
+      // Crissement enregistré : seuil progressif (une légère dérive reste quasi muette), un peu plus
+      // aigu et plus fort quand la glisse augmente.
+      const g = Math.max(0, s.slip - 0.08) ** 1.2 * Math.min(1, sp / 6);
+      this.tyres.gain.gain.setTargetAtTime(g * 0.6, t, 0.06);
+      this.tyres.src.playbackRate.setTargetAtTime(0.9 + s.slip * 0.15 + v * 0.05, t, 0.1);
     }
     if (this.wind) {
       this.wind.gain.gain.setTargetAtTime(v * v * 0.5, t, 0.2);
