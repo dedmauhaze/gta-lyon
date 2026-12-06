@@ -90,6 +90,12 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: var(--bg); }
   background: var(--panel); padding: 7px 14px; border-radius: 999px; max-width: calc(100vw - 32px); text-align: center;
 }
 #help b { color: var(--fg); font-weight: 600; }
+#tp-fade {
+  position: fixed; inset: 0; z-index: 30; display: grid; place-items: center; background: #0b0d10;
+  color: #e8e8e8; font: 600 15px system-ui, sans-serif; letter-spacing: 0.04em;
+  opacity: 0; pointer-events: none; transition: opacity 0.15s ease;
+}
+#tp-fade.on { opacity: 1; pointer-events: auto; }
 #toast {
   position: absolute; left: 50%; top: 56px; transform: translateX(-50%); background: var(--panel);
   padding: 8px 16px; border-radius: 8px; font-size: 14px;

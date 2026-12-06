@@ -130,6 +130,8 @@ async function main() {
   /** Destination en cours de chargement : la voiture reste figée tant que la tuile n'est pas prête. */
   let teleport: { x: number; z: number; t: number } | null = null;
   const TELEPORT_TIMEOUT = 15;
+  // Fondu au noir : masque l'attente du chargement (voiture figée au-dessus de la destination).
+  const tpFade = $('tp-fade');
   function startTeleport() {
     const wp = bigmap.waypoint;
     if (!started || !spawned || teleport) return;
@@ -137,17 +139,20 @@ async function main() {
     teleport = { x: wp.x, z: wp.z, t: 0 };
     bigmap.toggle(false);
     car.setFrozen(true);
-    car.place(wp.x, 200, wp.z, 0);
-    toast('Téléportation…');
+    tpFade.classList.add('on');
+    // Déplacement une fois l'écran noir, pour ne pas voir la voiture sauter en l'air.
+    setTimeout(() => { if (teleport) car.place(teleport.x, 200, teleport.z, 0); }, 150);
   }
   function finishTeleport(): boolean {
-    if (!teleport || !spawn(teleport)) return false;
+    if (!teleport || teleport.t < 0.15 || !spawn(teleport)) return false;
     car.setFrozen(false);
     acc = 0;
     teleport = null;
     traffic.populate();
     // Repère libre atteint : on le retire ; ceux des missions sont gérés par les missions.
     if (!missions.active) bigmap.setWaypoint(null);
+    // On laisse la voiture se poser avant de rendre l'image.
+    setTimeout(() => tpFade.classList.remove('on'), 120);
     toast('Téléporté au repère');
     return true;
   }
@@ -197,8 +202,12 @@ async function main() {
       teleport.t += dt;
       // On attend la tuile visée et ses voisines (un parc peut n'avoir aucune route) ;
       // au bout du délai, on se pose sur la route chargée la plus proche.
+      // Dès que la tuile visée est prête et qu'une route est proche, on part sans attendre les voisines.
+      const here = tiles.isNearReady(teleport.x, teleport.z);
+      const ns = here ? tiles.nearestSpawn(teleport.x, teleport.z) : null;
+      const close = ns && Math.hypot(ns[0] - teleport.x, ns[2] - teleport.z) < 150;
       const { ready, total } = tiles.readiness();
-      if ((ready === total && tiles.isNearReady(teleport.x, teleport.z)) || teleport.t > TELEPORT_TIMEOUT) finishTeleport();
+      if ((here && (close || ready === total)) || teleport.t > TELEPORT_TIMEOUT) finishTeleport();
     }
 
     if (!spawned) {
@@ -303,7 +312,8 @@ async function main() {
     }
     audio.update({ rpm: car.rpm, throttle: input.throttle, speed: car.speed, slip: car.slip, velocity: car.body.linvel(), position: p });
 
-    r.render();
+    // Écran noir pendant la téléportation : on ne dessine pas, le chargement des tuiles va plus vite.
+    if (!teleport || teleport.t < 0.15) r.render();
 
     // HUD.
     if (started) {
