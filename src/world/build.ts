@@ -785,6 +785,9 @@ export function buildRoads(
     }
   });
 
+  // Chaussées des autres voies (hors ponts, à une autre hauteur) : un trottoir ne doit pas déborder dessus.
+  const otherCarriageway = carriagewayIndex(roads.map((r) => (r.b ? { ...r, c: 99 } : r)));
+
   roads.forEach((road, ri) => {
     const pts = densify(road.pts, 5);
     const n = pts.length / 2;
@@ -898,11 +901,19 @@ export function buildRoads(
       const skirt = vi === 0 && !ends;
       // Ponts : le trottoir s'étend jusqu'à la voie jumelle (pas de vide ni de parapet au milieu de l'ouvrage).
       const extL = ends && vr.kind === 1 ? shared[1] ?? 0 : 0, extR = ends && vr.kind === 1 ? shared[-1] ?? 0 : 0;
+      // Trottoir : rétréci là où il mordrait sur la chaussée d'une autre voie (carrefours, voies parallèles proches).
+      const fit = (x: number, z: number, nx: number, nz: number, h: number) => {
+        if (vr.kind !== 1 || ends) return h;
+        let d = h;
+        while (d > road.w / 2 && otherCarriageway(x + nx * d, z + nz * d, 0.05, ri)) d -= 0.3;
+        return Math.max(road.w / 2, d);
+      };
       let prevL = -1, prevR = -1, prevLb = -1, prevRb = -1;
       for (let k = 0; k < n; k++) {
         const x = pts[k * 2], z = pts[k * 2 + 1];
-        const lx = x + nrm[k * 2] * (half + extL), lz = z + nrm[k * 2 + 1] * (half + extL);
-        const rx = x - nrm[k * 2] * (half + extR), rz = z - nrm[k * 2 + 1] * (half + extR);
+        const hL = fit(x, z, nrm[k * 2], nrm[k * 2 + 1], half + extL), hR = fit(x, z, -nrm[k * 2], -nrm[k * 2 + 1], half + extR);
+        const lx = x + nrm[k * 2] * hL, lz = z + nrm[k * 2 + 1] * hL;
+        const rx = x - nrm[k * 2] * hR, rz = z - nrm[k * 2 + 1] * hR;
         const ly = edgeY(k, lx, lz) + vr.y;
         const ry = edgeY(k, rx, rz) + vr.y;
         const L = geo.vert(lx, ly, lz, 0, 1, 0, 0, dist[k], white, info);
