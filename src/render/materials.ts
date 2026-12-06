@@ -394,7 +394,8 @@ export function createRoadMaterial(): THREE.MeshStandardNodeMaterial {
 // ---------------------------------------------------------------------------
 // Relief drapé de l'orthophoto
 // ---------------------------------------------------------------------------
-export function createTerrainMaterial(map: THREE.Texture | null, waterMask: THREE.Texture | null = null): THREE.MeshStandardNodeMaterial {
+export function createTerrainMaterial(map: THREE.Texture | null, waterMask: THREE.Texture | null = null,
+  grassMask: THREE.Texture | null = null): THREE.MeshStandardNodeMaterial {
   const m = new THREE.MeshStandardNodeMaterial(map ? { map } : { color: 0x7a8a6a });
   m.roughness = 1;
   m.metalness = 0;
@@ -406,7 +407,16 @@ export function createTerrainMaterial(map: THREE.Texture | null, waterMask: THRE
     // classer le sol (végétation ou minéral) et à le teinter. Le détail vient de vraies textures CC0.
     const ortho = (texture(map) as any).level(float(3)).rgb.pow(1.12);
     const orthoSharp = texture(map).rgb.pow(1.12).mul(1.05);
-    const green = smoothstep(0.015, 0.06, ortho.g.sub(ortho.r.add(ortho.b).mul(0.5)));
+    // Herbe : teinte verte de l'orthophoto, ou espace vert OSM (pelouse, bois : toujours ; parc : sauf allées
+    // claires). L'orthophoto de fin de journée est trop sombre pour reconnaître seule les pelouses à l'ombre.
+    const orthoGreen = smoothstep(0.015, 0.06, ortho.g.sub(ortho.r.add(ortho.b).mul(0.5)));
+    const gmt = grassMask ? texture(grassMask, uv()) : vec4(0);
+    const gm = gmt.r;
+    const parkGrass = smoothstep(0.45, 0.62, gm).mul(float(1).sub(smoothstep(0.32, 0.45, luminance(ortho))));
+    // Places piétonnes (masque ≈ 40/255) : sol minéral (sable stabilisé), jamais de pelouse.
+    const plaza = smoothstep(0.25, 0.45, gmt.g);
+    const parkPlaza = smoothstep(0.7, 0.9, gmt.g);
+    const green = max(orthoGreen, max(smoothstep(0.8, 0.95, gm), parkGrass)).mul(float(1).sub(plaza));
     const grassT = texture(tex('grass', 'color'), p.div(3.0)).rgb;
     const paveT = texture(tex('paving', 'color'), p.div(2.0)).rgb;
     const stoneT = texture(tex('stone', 'color'), positionWorld.xy.add(positionWorld.zy).div(2.5)).rgb;
@@ -414,7 +424,8 @@ export function createTerrainMaterial(map: THREE.Texture | null, waterMask: THRE
     const mineral = vec3(luminance(paveT)).mul(vec3(0.98, 0.96, 0.92)).mul(luminance(ortho).mul(1.2).add(0.55).min(1.25));
     // Pentes raides (berges, talus) : maçonnerie plutôt qu'une orthophoto étirée.
     const steep = float(1).sub(smoothstep(0.55, 0.85, normalWorld.y));
-    const ground = mix(mix(mineral, grass, green), stoneT.mul(0.85), steep);
+    const sand = vec3(0.74, 0.66, 0.52).mul(luminance(paveT).mul(0.5).add(0.62)).mul(mx_noise_float(positionWorld.mul(0.9)).mul(0.08).add(1));
+    const ground = mix(mix(mix(mineral, sand, parkPlaza.mul(0.85)), grass, green), stoneT.mul(0.85), steep);
     // De près : sol texturé ; au loin (vue drone) : orthophoto, plus lisible.
     const far = smoothstep(60, 180, camDist());
     m.colorNode = vec4(mix(ground, orthoSharp, far), 1);
@@ -602,3 +613,87 @@ export function createTreeMaterial(): THREE.MeshStandardNodeMaterial {
 }
 
 export const clamp01 = (x: any) => min(max(x, 0), 1);
+
+// ---------------------------------------------------------------------------
+// Clôtures : grilles en fer forgé, murs de pierre, haies taillées
+// ---------------------------------------------------------------------------
+/** Couleurs du fer forgé des grilles (vert sombre) et des pointes dorées. */
+export const IRON_GREEN = vec3(0.035, 0.075, 0.05);
+export const GILT = vec3(1.0, 0.76, 0.33);
+
+/**
+ * Grille : plan vertical dont les barreaux, lisses et pointes de lance sont découpés au shader.
+ * uv = (distance le long de la clôture, hauteur au-dessus du sol) en mètres ; hauteur totale dans color.r.
+ */
+export function createRailingMaterial(): THREE.MeshStandardNodeMaterial {
+  const m = new THREE.MeshStandardNodeMaterial({ side: THREE.DoubleSide });
+  const u = uv().x, v = uv().y, H = vertexColor().r;
+  const SP = 0.12;
+  const fu = fwidth(u);
+  // Barreaux : largeur minimale d'un pixel au loin (pas de scintillement ni de disparition).
+  const w = min(max(float(0.011), fu.mul(0.6)), SP * 0.3);
+  const dx = abs(fract(u.div(SP)).sub(0.5)).mul(SP);
+  // Pointe de lance au-dessus de la lisse haute : losange qui s'affine.
+  const t = clamp(v.sub(H.sub(0.2)).div(0.2), 0, 1);
+  const spear = t.lessThan(0.35).select(mix(float(1), float(2.8), t.div(0.35)), mix(float(2.8), float(0), t.sub(0.35).div(0.65)));
+  const bar = dx.lessThan(w.mul(spear)).and(v.lessThan(H));
+  const fv = max(fwidth(v), 0.004);
+  const rail = abs(v.sub(0.14)).lessThan(max(float(0.03), fv)).or(abs(v.sub(H.sub(0.28))).lessThan(max(float(0.025), fv)));
+  // Volutes : petit anneau entre les barreaux sous la lisse haute.
+  const ring = abs(vec2(fract(u.div(SP).add(0.5)).sub(0.5).mul(SP), v.sub(H.sub(0.4))).length().sub(0.04)).lessThan(max(float(0.007), fu.mul(0.5)));
+  // H nul : pièce pleine (fûts de lanternes, chapeaux).
+  const solid = H.lessThan(0.01);
+  m.maskNode = nearMask().and(bar.or(rail).or(ring).or(solid));
+  // Pointes dorées (grilles hautes des parcs et des hôtels particuliers).
+  const gold = step(0.3, t).mul(solid.select(float(0), float(1)));
+  const grime = mx_noise_float(positionWorld.mul(1.7)).mul(0.25).add(0.9);
+  m.colorNode = vec4(mix(IRON_GREEN.mul(grime), GILT, gold), 1);
+  m.metalnessNode = mix(float(0.5), float(0.8), gold);
+  m.roughnessNode = mix(float(0.45), float(0.32), gold);
+  // L'éclairage d'ambiance est faible : un léger éclat propre garde l'or lisible.
+  m.emissiveNode = GILT.mul(gold).mul(0.1);
+  return m;
+}
+
+/** Murs (pierre calcaire, appareillage) et haies (feuillage dense taillé) : couleur de base dans color. */
+export function createWallMaterial(): THREE.MeshStandardNodeMaterial {
+  const m = new THREE.MeshStandardNodeMaterial();
+  const st = texture(tex('ashlar', 'color'), uv().mul(vec2(0.5, 0.5))).rgb;
+  m.colorNode = vec4(st.mul(vertexColor().rgb).mul(1.6), 1);
+  m.roughnessNode = float(0.9);
+  m.maskNode = nearMask();
+  return m;
+}
+
+export function createHedgeMaterial(): THREE.MeshStandardNodeMaterial {
+  const m = new THREE.MeshStandardNodeMaterial();
+  const lu = uv().mul(0.9);
+  const leaf = texture(tex('leaves', 'color'), lu).rgb;
+  const op = texture(tex('leaves', 'opacity'), lu).r;
+  const n = mx_noise_float(positionWorld.mul(2.3)).mul(0.5).add(0.5);
+  const base = vertexColor().rgb;
+  // Creux d'ombre entre les feuilles (l'opacité de l'atlas sert de cavité).
+  m.colorNode = vec4(base.mul(leaf.div(max(luminance(leaf), 0.05)).mul(0.6).add(0.4)).mul(op.mul(0.6).add(0.4)).mul(n.mul(0.4).add(0.8)), 1);
+  m.roughnessNode = float(0.85);
+  m.maskNode = nearMask();
+  return m;
+}
+
+/** Dorure à la feuille (ornements des portes monumentales). */
+export function createGiltMaterial(): THREE.MeshStandardNodeMaterial {
+  const m = new THREE.MeshStandardNodeMaterial({ metalness: 0.8, roughness: 0.32 });
+  const c = GILT.mul(mx_noise_float(positionWorld.mul(6)).mul(0.12).add(0.95));
+  m.colorNode = vec4(c, 1);
+  m.emissiveNode = c.mul(0.1);
+  m.maskNode = nearMask();
+  return m;
+}
+
+/** Verre des lanternes : allumé la nuit. */
+export function createLanternMaterial(): THREE.MeshStandardNodeMaterial {
+  const m = new THREE.MeshStandardNodeMaterial({ roughness: 0.15, metalness: 0 });
+  m.colorNode = vec4(0.85, 0.8, 0.65, 1);
+  m.emissiveNode = vec3(1.0, 0.72, 0.38).mul(nightFactor.mul(6).add(0.05));
+  m.maskNode = nearMask();
+  return m;
+}

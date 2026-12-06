@@ -235,6 +235,8 @@ export class BigMap {
     };
     g.fillStyle = '#2f6a8f';
     for (const w of t.water) { path(w, true); g.fill(); }
+    g.fillStyle = '#2a3036';
+    for (const w of t.islands ?? []) { path(w, true); g.fill(); }
     g.fillStyle = '#4a525b';
     for (const b of t.buildings) { path(b.pts, true); g.fill(); }
     g.lineCap = 'round';

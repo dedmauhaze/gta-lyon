@@ -1,0 +1,67 @@
+name: Végétation (Poly Haven, CC0)
+
+on:
+  push:
+    paths:
+      - .github/workflows/vegetation.yml
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  fetch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Téléchargement (glTF 1k)
+        run: |
+          mkdir -p /tmp/ph public/models/vegetation
+          # Poly Haven : modèles CC0 (domaine public). Arbustes, fougère, oseille, ortie.
+          for id in shrub_02 shrub_03 shrub_04 fern_02 shrub_sorrel_01 weed_plant_02; do
+            mkdir -p /tmp/ph/$id
+            curl -fsSL "https://api.polyhaven.com/files/$id" -o /tmp/ph/$id/files.json
+            python3 - "$id" <<'PY'
+          import json, os, sys, urllib.request
+          i = sys.argv[1]
+          f = json.load(open(f'/tmp/ph/{i}/files.json'))
+          g = f['gltf']['1k']['gltf']
+          d = f'/tmp/ph/{i}'
+          urllib.request.urlretrieve(g['url'], f'{d}/{i}.gltf')
+          for p, inc in g.get('include', {}).items():
+              os.makedirs(os.path.dirname(f'{d}/{p}'), exist_ok=True)
+              urllib.request.urlretrieve(inc['url'], f'{d}/{p}')
+          print(i, 'ok', len(g.get('include', {})), 'fichiers')
+          PY
+          done
+      - name: Allègement (simplification, textures 512 px, GLB)
+        run: |
+          npm i -g @gltf-transform/cli@4.1.1
+          for d in /tmp/ph/*/; do
+            id=$(basename "$d")
+            gltf-transform copy "$d/$id.gltf" /tmp/ph/$id.glb
+            gltf-transform weld /tmp/ph/$id.glb /tmp/ph/$id.w.glb
+            gltf-transform simplify /tmp/ph/$id.w.glb /tmp/ph/$id.s.glb --ratio 0.12 --error 0.004
+            gltf-transform resize /tmp/ph/$id.s.glb /tmp/ph/$id.r.glb --width 512 --height 512
+            gltf-transform prune /tmp/ph/$id.r.glb public/models/vegetation/$id.glb
+            gltf-transform inspect public/models/vegetation/$id.glb | grep -iE "triangles|vertices|size|name" | head -20 || true
+          done
+          ls -la public/models/vegetation
+      - name: Crédits
+        run: |
+          cat > public/models/vegetation/CREDITS.txt <<'TXT'
+          Végétation du parc : modèles Poly Haven (https://polyhaven.com), licence CC0 (domaine public).
+          shrub_02, shrub_03, shrub_04, fern_02, shrub_sorrel_01, weed_plant_02 — téléchargés en glTF 1k,
+          simplifiés et textures réduites à 512 px par .github/workflows/vegetation.yml.
+          TXT
+      - name: Commit
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add public/models/vegetation
+          git diff --cached --quiet || git commit -m "Végétation : modèles Poly Haven CC0 allégés"
+          git pull --rebase origin "${GITHUB_REF_NAME}" && git push origin HEAD:"${GITHUB_REF_NAME}"

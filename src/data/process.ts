@@ -1,6 +1,6 @@
 import { lonLatToLocal, type TileBounds } from '../geo.ts';
 import { centroid, clipPolygon, clipPolyline, signedArea } from './clip.ts';
-import { GREEN, ROAD_CLASS, type BuildingData, type GreenArea, type RoadData, type TileData } from './types.ts';
+import { BARRIER, GREEN, ROAD_CLASS, type BarrierData, type BuildingData, type GreenArea, type RoadData, type TileData } from './types.ts';
 
 /** Éléments Overpass (`out geom`). */
 interface OsmNode { type: 'node'; id: number; lat: number; lon: number; tags?: Record<string, string> }
@@ -38,11 +38,13 @@ relation["waterway"="riverbank"](${bb});
 way["railway"="tram"](${bb});
 node["natural"="tree"](${bb});
 way["leisure"~"^(park|garden)$"](${bb});
-way["landuse"~"^(forest|grass|meadow|village_green|recreation_ground)$"](${bb});
+way["landuse"~"^(forest|grass|meadow|village_green|recreation_ground|flowerbed)$"](${bb});
 way["natural"~"^(wood|scrub|tree_row)$"](${bb});
 relation["leisure"="park"](${bb});
 relation["natural"="wood"](${bb});
 relation["landuse"="forest"](${bb});
+way["barrier"~"^(fence|railings|wall|hedge|city_wall)$"](${bb});
+node["barrier"="gate"](${bb});
 );out geom qt;`;
 }
 
@@ -59,6 +61,9 @@ const num = (v: string | undefined): number | undefined => {
 };
 
 function greenKind(t: Record<string, string>): number | undefined {
+  // Roseraies (garden:type=rosarium) et massifs de fleurs : plantations basses denses.
+  if (t['garden:type'] === 'rosarium' || t.plant === 'rose') return GREEN.rose;
+  if (t.landuse === 'flowerbed') return GREEN.flowers;
   if (t.natural === 'wood' || t.landuse === 'forest') return GREEN.wood;
   if (t.natural === 'scrub') return GREEN.scrub;
   if (t.leisure === 'park' || t.leisure === 'garden') return GREEN.park;
@@ -150,6 +155,7 @@ export function processOsm(json: OverpassJson, i: number, j: number, b: TileBoun
   const roads: RoadData[] = [];
   const buildings: BuildingData[] = [];
   const water: number[][] = [];
+  const islands: number[][] = [];
   const trams: number[][] = [];
   const trees: number[] = [];
   const green: GreenArea[] = [];
@@ -159,6 +165,8 @@ export function processOsm(json: OverpassJson, i: number, j: number, b: TileBoun
   };
   const inside = (x: number, z: number) => x >= b.minX && x < b.maxX && z >= b.minZ && z < b.maxZ;
   const seenBuildings = new Set<number>();
+  const barriers: BarrierData[] = [];
+  const gates: number[] = [];
 
   for (const el of json.elements) {
     const tags = el.tags ?? {};
@@ -166,13 +174,32 @@ export function processOsm(json: OverpassJson, i: number, j: number, b: TileBoun
       if (tags.natural === 'tree') {
         const [x, z] = lonLatToLocal(el.lon, el.lat);
         if (inside(x, z)) trees.push(Math.round(x * 10) / 10, Math.round(z * 10) / 10);
+      } else if (tags.barrier === 'gate') {
+        const [x, z] = lonLatToLocal(el.lon, el.lat);
+        if (inside(x, z)) gates.push(Math.round(x * 10) / 10, Math.round(z * 10) / 10);
       }
       continue;
     }
     if (el.type === 'way') {
       if (!el.geometry || el.geometry.length < 2) continue;
       const pts = toLocal(el.geometry);
+      // Clôtures : grille (fence, railings), mur, haie. Indépendant des autres attributs (un contour de parc
+      // peut porter à la fois leisure=park et barrier=fence).
+      if (tags.barrier && /^(fence|railings|wall|hedge|city_wall)$/.test(tags.barrier)) {
+        const k = tags.barrier === 'hedge' ? BARRIER.hedge : tags.barrier === 'wall' || tags.barrier === 'city_wall' ? BARRIER.wall : BARRIER.railings;
+        const h = num(tags.height);
+        for (const piece of clipPolyline(pts, b)) {
+          const bar: BarrierData = { k, pts: round(piece) };
+          if (h && h > 0.3 && h < 8) bar.h = h;
+          barriers.push(bar);
+        }
+      }
       if (tags.highway) {
+        // Places et esplanades piétonnes (surfaces) : sol minéral, jamais de pelouse forcée ni de plantations.
+        if (tags.area === 'yes' && /^(pedestrian|footway)$/.test(tags.highway) && pts.length >= 8) {
+          addGreen(GREEN.plaza, pts.slice(0, -2));
+          continue;
+        }
         const r = roadOf(tags);
         if (!r) continue;
         for (const piece of clipPolyline(pts, b)) {
@@ -194,6 +221,8 @@ export function processOsm(json: OverpassJson, i: number, j: number, b: TileBoun
         if (!inside(cx, cz)) continue;
         if (signedArea(ring) < 0) ring = reversePts(ring);
         seenBuildings.add(el.id);
+        // Kiosque, édicule, local technique : sans hauteur connue, une petite emprise ne fait pas une tour de 20 m.
+        if (!tags.height && !tags['building:levels'] && Math.abs(signedArea(ring)) < 30) info.h = Math.min(info.h, 3.5 + info.r);
         buildings.push({ pts: round(ring), ...info });
       } else if (tags.railway === 'tram') {
         for (const piece of clipPolyline(pts, b)) trams.push(round(piece));
@@ -231,7 +260,15 @@ export function processOsm(json: OverpassJson, i: number, j: number, b: TileBoun
         const clipped = clipPolygon(ring, b);
         if (clipped.length) water.push(round(clipped));
       }
+      // Îles (membres « inner ») : terre ferme au milieu de l'eau (Île du Souvenir, Grande Île du parc…).
+      const inners = (el.members ?? [])
+        .filter((m) => m.type === 'way' && m.role === 'inner' && m.geometry && m.geometry.length > 1)
+        .map((m) => toLocal(m.geometry!));
+      for (const ring of stitchRings(inners)) {
+        const clipped = clipPolygon(ring, b);
+        if (clipped.length) islands.push(round(clipped));
+      }
     }
   }
-  return { v: 1, i, j, roads, buildings, water, trams, trees, green };
+  return { v: 1, i, j, roads, buildings, water, islands, trams, trees, green, barriers, gates };
 }

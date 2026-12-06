@@ -35,16 +35,27 @@ export interface TileData {
   buildings: BuildingData[];
   /** Polygones d'eau (anneaux extérieurs). */
   water: number[][];
+  /** Îles dans les plans d'eau (anneaux « inner » des multipolygones). */
+  islands?: number[][];
   /** Polylignes de tramway. */
   trams: number[][];
   /** Arbres isolés [x0, z0, ...]. */
   trees: number[];
   /** Espaces verts (anneaux extérieurs découpés à la tuile) : k = GREEN.* */
   green?: GreenArea[];
+  /** Clôtures (polylignes découpées à la tuile) : k = BARRIER.* */
+  barriers?: BarrierData[];
+  /** Portails (barrier=gate) [x0, z0, ...]. */
+  gates?: number[];
 }
 
+/** Nature d'une clôture OSM : grille en fer, mur, haie. */
+export const BARRIER = { railings: 0, wall: 1, hedge: 2 } as const;
+export interface BarrierData { k: number; pts: number[]; h?: number }
+
 /** Nature d'un espace vert OSM. */
-export const GREEN = { park: 0, wood: 1, scrub: 2, grass: 3 } as const;
+/** Types d'espaces (champ `green`) ; plaza = place piétonne en surface (sol minéral, pas un espace vert). */
+export const GREEN = { park: 0, wood: 1, scrub: 2, grass: 3, rose: 4, flowers: 5, plaza: 6 } as const;
 export interface GreenArea { k: number; pts: number[] }
 
 export const ROAD_CLASS = {
