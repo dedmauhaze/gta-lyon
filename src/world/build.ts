@@ -1588,7 +1588,7 @@ export interface BarrierGeoms {
   gold: GeomArrays | null; glass: GeomArrays | null;
 }
 /** Monuments posés côté rendu (modèle glTF) : [id, x, y, z, cap] × n. id 0 = Centauresse et Faune. */
-export const LANDMARK_ID = { centauresse: 0 } as const;
+export const LANDMARK_ID = { centauresse: 0, depart: 1, guerre: 2, paixJustice: 3 } as const;
 
 const inTile = (x: number, z: number, minX: number, minZ: number, size: number) => x >= minX && x < minX + size && z >= minZ && z < minZ + size;
 
@@ -1682,12 +1682,91 @@ function buildStatueBase(wall: Geom, g: HeightGrid, collider: ColliderAcc | null
   return [LANDMARK_ID.centauresse, x, y + 0.95, z, yaw];
 }
 
+// Île du Souvenir (T. Garnier, 1924-1930), relevé OSM : esplanade NO → SE bordée de murs, quatre bas-reliefs
+// dans les murs (nœuds OSM 11594802627-30), cénotaphe (J.-B. et A. Larrivé) sur sa plateforme au bout de l'axe.
+const ISLE_O = [1488.6, -2485.5], ISLE_U = [0.7095, -0.7047], ISLE_N = [0.7047, 0.7095];
+const isle = (along: number, perp: number): [number, number] =>
+  [ISLE_O[0] + ISLE_U[0] * along + ISLE_N[0] * perp, ISLE_O[1] + ISLE_U[1] * along + ISLE_N[1] * perp];
+/** Ensemble pour la Paix et la Justice (X. de la Fraissinette, 1996), OSM node 1688883901. */
+const PAIX_JUSTICE = lonLatToLocal(4.8475047, 45.7794036);
+
+/** Prisme (polygone horizontal extrudé) : murs latéraux, dessus. */
+function prism(geo: Geom, ring: number[][], y0: number, y1: number, color: number[], info: number[]) {
+  let cx = 0, cz = 0;
+  for (const [x, z] of ring) { cx += x / ring.length; cz += z / ring.length; }
+  for (let k = 0; k < ring.length; k++) {
+    const p = ring[k], q = ring[(k + 1) % ring.length];
+    faceToward(geo, [[p[0], y0, p[1]], [q[0], y0, q[1]], [q[0], y1, q[1]], [p[0], y1, p[1]]], (p[0] + q[0]) / 2 - cx, (p[1] + q[1]) / 2 - cz, color, info);
+  }
+  upFace(geo, ring.map(([x, z]) => [x, y1, z]), color, info);
+}
+
+function buildMemorial(geo: Geom, g: HeightGrid, collider: ColliderAcc | null, minX: number, minZ: number, size: number): number[] {
+  const out: number[] = [], info = [0, 0, 0, 0];
+  const stone = [0.86, 0.83, 0.76];
+  const yaw = Math.atan2(ISLE_U[0], ISLE_U[1]);
+  // Murs des noms : de part et d'autre de l'esplanade, en tronçons de 4 m (chacun dans sa tuile).
+  for (const side of [1, -1]) for (let a = 6; a < 76; a += 4) {
+    const [x, z] = isle(a + 2, side * 11.9);
+    if (!inTile(x, z, minX, minZ, size)) continue;
+    const y = sampleHeight(g, x, z);
+    box(geo, x, z, ISLE_U[0], ISLE_U[1], 0, 0, 2.02, 0.35, y - 0.4, y + 2.2, stone, info);
+    box(geo, x, z, ISLE_U[0], ISLE_U[1], 0, 0, 2.02, 0.45, y + 2.2, y + 2.4, stone.map((v) => v * 1.04), info);
+    collider && colliderBox(collider, x, y, z, Math.atan2(-ISLE_U[1], ISLE_U[0]), 2.0, 0.35, -0.4, 2.4);
+  }
+  // Bas-reliefs (scans pour Le Départ et La Guerre ; La Paix et La Victoire : panneaux en attente d'un modèle libre).
+  const reliefs: [number, number, number][] = [[21, 1, LANDMARK_ID.depart], [59.2, 1, LANDMARK_ID.guerre], [20.9, -1, -1], [59.1, -1, -1]];
+  for (const [a, side, id] of reliefs) {
+    const [x, z] = isle(a, side * 11.35);
+    if (!inTile(x, z, minX, minZ, size)) continue;
+    const y = sampleHeight(g, x, z);
+    const face = Math.atan2(-ISLE_N[0] * side, -ISLE_N[1] * side);
+    box(geo, x, z, ISLE_U[0], ISLE_U[1], 0, -side * 0.05, 3.1, 0.25, y - 0.3, y + 0.45, stone, info); // socle
+    // Mur d'adossement plus haut que les murs des noms, avec corniche.
+    const [wx, wz] = isle(a, side * 11.95);
+    box(geo, wx, wz, ISLE_U[0], ISLE_U[1], 0, 0, 3.3, 0.4, y - 0.3, y + 4.4, stone, info);
+    box(geo, wx, wz, ISLE_U[0], ISLE_U[1], 0, 0, 3.45, 0.5, y + 4.4, y + 4.65, stone, info);
+    if (id >= 0) out.push(id, x, y + 0.45, z, face);
+    else box(geo, x, z, ISLE_U[0], ISLE_U[1], 0, 0, 2.8, 0.2, y + 0.45, y + 3.2, stone.map((v) => v * 0.97), info);
+  }
+  // Cénotaphe : tambour circulaire gravé, puis la dalle drapée portée par six figures (volume sculpté simplifié).
+  const [cx, cz] = isle(87.6, 0);
+  if (inTile(cx, cz, minX, minZ, size)) {
+    const y = sampleHeight(g, cx, cz);
+    const ring = (r: number) => Array.from({ length: 32 }, (_, k) => [cx + Math.cos((k / 32) * Math.PI * 2) * r, cz + Math.sin((k / 32) * Math.PI * 2) * r]);
+    prism(geo, ring(7.5), y - 0.5, y + 0.25, stone.map((v) => v * 0.95), info); // plateforme
+    prism(geo, ring(3.9), y + 0.25, y + 0.55, stone, info);
+    prism(geo, ring(3.6), y + 0.55, y + 2.1, stone, info);
+    prism(geo, ring(3.75), y + 2.1, y + 2.3, stone, info);
+    // Groupe des porteurs : masse drapée qui s'évase vers la dalle, trois figures en relief sur chaque face.
+    const ux = Math.cos(-yaw), uz = Math.sin(-yaw), white = [0.92, 0.9, 0.86];
+    for (let k = 0; k < 4; k++) {
+      const f = k / 3;
+      box(geo, cx, cz, ux, uz, 0, 0, 1.7 + f * 0.6, 1.1 + f * 0.3, y + 2.3 + k * 0.92, y + 3.22 + k * 0.92, white, info);
+    }
+    for (const n of [1, -1]) for (const t of [-1.25, 0, 1.25]) {
+      box(geo, cx, cz, ux, uz, t, n * (1.2 + Math.abs(t) * 0.05), 0.3, 0.2, y + 2.3, y + 5.0, white.map((v) => v * 0.97), info);
+      box(geo, cx, cz, ux, uz, t, n * (1.25 + Math.abs(t) * 0.05), 0.17, 0.17, y + 5.0, y + 5.4, white.map((v) => v * 0.97), info); // têtes
+    }
+    box(geo, cx, cz, ux, uz, 0, 0, 2.45, 1.5, y + 5.95, y + 6.25, white, info); // dalle
+    box(geo, cx, cz, ux, uz, 0, 0.12, 2.35, 1.38, y + 6.25, y + 6.55, white.map((v) => v * 1.02), info); // linceul bombé
+    for (const t of [2.38, -2.38]) box(geo, cx, cz, ux, uz, t, 0, 0.12, 1.45, y + 3.6, y + 6.2, white, info); // pans du linceul
+    collider && colliderBox(collider, cx, y, cz, 0, 3.6, 3.6, -0.5, 6.3);
+  }
+  if (inTile(PAIX_JUSTICE[0], PAIX_JUSTICE[1], minX, minZ, size)) {
+    out.push(LANDMARK_ID.paixJustice, PAIX_JUSTICE[0], sampleHeight(g, PAIX_JUSTICE[0], PAIX_JUSTICE[1]), PAIX_JUSTICE[1], 0);
+  }
+  void yaw;
+  return out;
+}
+
 /** Monuments du parc présents dans la tuile : géométrie (ajoutée aux clôtures), fleurs, et modèles à poser. */
 export function buildLandmarks(geoms: { iron: Geom; wall: Geom; gold: Geom; glass: Geom }, g: HeightGrid, collider: ColliderAcc | null,
   minX: number, minZ: number, size: number, flowers: number[]): number[] {
   const out: number[] = [];
   if (inTile(PARK_GATE.x, PARK_GATE.z, minX, minZ, size)) buildParkGate(geoms, g, collider);
   if (inTile(PARK_STATUE.x, PARK_STATUE.z, minX, minZ, size)) out.push(...buildStatueBase(geoms.wall, g, collider, flowers));
+  out.push(...buildMemorial(geoms.wall, g, collider, minX, minZ, size));
   return out;
 }
 

@@ -6,9 +6,14 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
  * libre, crédits dans public/models/park/CREDITS.txt.
  * id 0 : « Centauresse et Faune » (Augustin Courtet, 1849), scan de B. Champier, CC BY 4.0.
  */
-const MODELS: { url: string; height: number; turn: number }[] = [
+const MODELS: { url: string; height?: number; width?: number; turn: number; sink?: number }[] = [
   // Hauteur du scan (haut du piédestal + groupe sculpté ≈ 2,4 m) ; `turn` aligne sa face principale sur le cap.
   { url: '/models/park/centauresse.glb', height: 3.6, turn: -2.2 },
+  // Bas-reliefs du monument aux morts (L. Bertola), scans Migo's Workshop CC BY : ≈ 5,6 m de large.
+  { url: '/models/park/depart.glb', width: 5.6, turn: 0 },
+  { url: '/models/park/guerre.glb', width: 5.6, turn: Math.PI / 2 },
+  // Ensemble pour la Paix et la Justice (X. de la Fraissinette), scan CC BY : socle du scan enterré.
+  { url: '/models/park/paixjustice.glb', height: 3.1, turn: 0, sink: 0.3 },
 ];
 
 export class Landmarks {
@@ -33,11 +38,12 @@ export class Landmarks {
       });
       ys.sort((a, b) => a - b);
       const base = ys.length ? ys[Math.floor(ys.length * 0.01)] : box.min.y;
-      const s = m.height / (box.max.y - base);
+      const sx = box.max.x - box.min.x, sz = box.max.z - box.min.z;
+      const s = m.width ? m.width / Math.max(sx, sz) : m.height! / (box.max.y - base);
       // Centré, base à y = 0, mis à l'échelle ; le tout dans un pivot orientable.
       const inner = new THREE.Group();
       inner.add(root);
-      root.position.set(-c.x, -base, -c.z);
+      root.position.set(-c.x, -(base + (m.sink ?? 0) * (box.max.y - base)), -c.z);
       inner.scale.setScalar(s);
       inner.rotation.y = m.turn;
       const pivot = new THREE.Group();
