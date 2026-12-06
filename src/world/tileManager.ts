@@ -99,6 +99,11 @@ export class TileManager {
   private addKit(group: THREE.Group, props: Float32Array) {
     if (!this.kit || group.userData.kit) return;
     group.userData.kit = true;
+    // Kit chargé après la tuile : on retire les versions procédurales des gabarits qu'il remplace.
+    for (const o of group.children.filter((c) => c.name === 'props' && this.kit!.has(c.userData.propType))) {
+      (o as THREE.InstancedMesh).dispose();
+      group.remove(o);
+    }
     const mtx = new THREE.Matrix4(), q = new THREE.Quaternion(), one = new THREE.Vector3(1, 1, 1), p = new THREE.Vector3(), up = new THREE.Vector3(0, 1, 0);
     for (const [type, parts] of this.kit) {
       const idx: number[] = [];
@@ -304,7 +309,8 @@ export class TileManager {
       const mtx = new THREE.Matrix4(), q = new THREE.Quaternion(), one = new THREE.Vector3(1, 1, 1), p = new THREE.Vector3();
       const up = new THREE.Vector3(0, 1, 0);
       this.propGeos.forEach((geo, type) => {
-        if (!counts[type]) return;
+        // Gabarit du kit CC0 disponible (banc…) : il remplace la version procédurale.
+        if (!counts[type] || (data.lod === 'near' && this.kit?.has(type))) return;
         // Voitures : un gabarit par véhicule (citadine, berline, SUV), tiré par position.
         const variants = type === CAR_TYPE ? this.carGeos.length : 1;
         const variantOf = (o: number) => type === CAR_TYPE
@@ -315,14 +321,19 @@ export class TileManager {
           if (!cnt) continue;
           const vgeo = type === CAR_TYPE ? this.carGeos[v] : geo;
           const inst = new THREE.InstancedMesh(vgeo, type === CAR_TYPE ? this.carMat : this.propMats, cnt);
+          // Voitures garées : positions gardées pour les remplacer de près par des modèles détaillés (ParkedCars).
+          const cars = type === CAR_TYPE ? new Float32Array(cnt * 4) : null;
           let n = 0;
           for (let k = 0; k < nProps; k++) {
             const o = k * 5;
             if (data.props[o + 4] !== type || variantOf(o) !== v) continue;
             q.setFromAxisAngle(up, data.props[o + 3]);
             p.set(data.props[o], data.props[o + 1], data.props[o + 2]);
+            cars?.set([data.props[o], data.props[o + 1], data.props[o + 2], data.props[o + 3]], n * 4);
             inst.setMatrixAt(n++, mtx.compose(p, q, one));
           }
+          if (cars) inst.userData.cars = cars;
+          inst.userData.propType = type;
           inst.castShadow = type !== 1;
           inst.receiveShadow = true;
           inst.computeBoundingSphere();

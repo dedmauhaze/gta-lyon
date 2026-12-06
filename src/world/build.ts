@@ -191,12 +191,12 @@ export function waterMask(water: WaterBody[], minX: number, minZ: number, size: 
 }
 
 /** Ajoute un triangle en garantissant une normale vers le haut. */
-function upTri(geo: Geom, a: number, b: number, c: number) {
+function upTri(geo: Geom, a: number, b: number, c: number, up = true) {
   const P = geo.pos;
   const ax = P[a * 3], az = P[a * 3 + 2];
   const cross = (P[b * 3] - ax) * (P[c * 3 + 2] - az) - (P[b * 3 + 2] - az) * (P[c * 3] - ax);
   // y = (b-a) × (c-a) composante y = dz_b·dx_c − dx_b·dz_c = −cross
-  if (-cross >= 0) geo.tri(a, b, c); else geo.tri(a, c, b);
+  if ((-cross >= 0) === up) geo.tri(a, b, c); else geo.tri(a, c, b);
 }
 
 // ---------------------------------------------------------------------------
@@ -381,6 +381,88 @@ function addBalcony(geo: Geom, x0: number, z0: number, x1: number, z1: number, y
   rail(P(bx, bz, r, y), P(bx, bz, 0, y), r);
 }
 
+/** Coupe l'anneau par le demi-plan s·(n·(p − a)) ≥ d (Sutherland–Hodgman ; garde le sens de l'anneau). */
+function clipHalfPlane(ring: number[], ax: number, az: number, nx: number, nz: number, d: number): number[] {
+  const out: number[] = [], n = ring.length / 2;
+  const f = (k: number) => (ring[k * 2] - ax) * nx + (ring[k * 2 + 1] - az) * nz - d;
+  for (let k = 0; k < n; k++) {
+    const q = (k + 1) % n, fa = f(k), fb = f(q);
+    if (fa >= 0) out.push(ring[k * 2], ring[k * 2 + 1]);
+    if ((fa >= 0) !== (fb >= 0)) {
+      const t = fa / (fa - fb);
+      out.push(ring[k * 2] + (ring[q * 2] - ring[k * 2]) * t, ring[k * 2 + 1] + (ring[q * 2 + 1] - ring[k * 2 + 1]) * t);
+    }
+  }
+  return out;
+}
+
+/** Tronçon de voie (hors ponts) qui traverse le plus longuement l'emprise, ou null. */
+function crossingRoad(ring: number[], roads: RoadData[]) {
+  let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+  for (let k = 0; k < ring.length; k += 2) {
+    minX = Math.min(minX, ring[k]); maxX = Math.max(maxX, ring[k]);
+    minZ = Math.min(minZ, ring[k + 1]); maxZ = Math.max(maxZ, ring[k + 1]);
+  }
+  let best: { ax: number; az: number; tx: number; tz: number; hw: number } | null = null, bestIn = 0.4;
+  for (const r of roads) {
+    for (let k = 2; k < r.pts.length; k += 2) {
+      const ax = r.pts[k - 2], az = r.pts[k - 1], bx = r.pts[k], bz = r.pts[k + 1];
+      if (Math.max(ax, bx) < minX || Math.min(ax, bx) > maxX || Math.max(az, bz) < minZ || Math.min(az, bz) > maxZ) continue;
+      const len = Math.hypot(bx - ax, bz - az);
+      if (len < 0.5) continue;
+      let inside = 0;
+      const steps = Math.ceil(len);
+      for (let s = 0; s <= steps; s++) if (pointInPolygon(ax + (bx - ax) * s / steps, az + (bz - az) * s / steps, ring)) inside += len / steps;
+      if (inside > bestIn) { bestIn = inside; best = { ax, az, tx: (bx - ax) / len, tz: (bz - az) / len, hw: r.w / 2 + 0.6 }; }
+    }
+  }
+  return best;
+}
+
+/**
+ * Passages sous immeuble (porches, passages couverts, entrées de parking) : une voie OSM qui traverse un bâtiment
+ * posé au sol buterait contre un mur plein au milieu de la chaussée. On ouvre le rez-de-chaussée sur la largeur
+ * de la voie (étages au-dessus d'un plafond à ~4,5 m) ; les petits volumes bas (auvents, kiosques) sont retirés.
+ */
+export function openPassages(list: BuildingData[], roads: RoadData[], g: HeightGrid): BuildingData[] {
+  const ways = roads.filter((r) => !r.b && r.c <= ROAD_CLASS.pedestrian);
+  if (!ways.length) return list;
+  const out: BuildingData[] = [];
+  for (const b of list) {
+    if ((b.m ?? 0) > 3.5) { out.push(b); continue; }
+    if (!crossingRoad(b.pts, ways)) { out.push(b); continue; }
+    let gmin = Infinity, gmax = -Infinity, gsum = 0;
+    const n = b.pts.length / 2;
+    for (let k = 0; k < n; k++) {
+      const h = sampleHeight(g, b.pts[k * 2], b.pts[k * 2 + 1]);
+      gmin = Math.min(gmin, h); gmax = Math.max(gmax, h); gsum += h;
+    }
+    const slope = gmax - gsum / n;
+    const clear = 4.5 + (Number.isFinite(slope) ? Math.max(0, slope) : 0);
+    if (b.h < clear + 2.5) continue;
+    out.push({ ...b, m: clear });
+    // Rez-de-chaussée de part et d'autre du passage (une seconde voie peut encore le traverser).
+    let pieces = [b.pts];
+    for (let pass = 0; pass < 5; pass++) {
+      let split = false;
+      const next: number[][] = [];
+      for (const ring of pieces) {
+        const c = crossingRoad(ring, ways);
+        if (!c) { next.push(ring); continue; }
+        split = true;
+        for (const s of [1, -1]) {
+          const piece = clipHalfPlane(ring, c.ax, c.az, -c.tz * s, c.tx * s, c.hw);
+          if (piece.length >= 6 && Math.abs(signedArea(piece)) > 3) next.push(piece);
+        }
+      }
+      pieces = next;
+      if (!split) break;
+    }
+    for (const pts of pieces) out.push({ pts, h: clear, s: b.s, r: b.r });
+  }
+  return out;
+}
+
 export function buildBuildings(list: BuildingData[], g: HeightGrid, collider: ColliderAcc | null): GeomArrays | null {
   const geo = new Geom();
   for (const b of list) {
@@ -418,6 +500,15 @@ export function buildBuildings(list: BuildingData[], g: HeightGrid, collider: Co
       geo.quad(a, bb, c, d);
       collider?.quad([x0, base, z0], [x1, base, z1], [x1, top, z1], [x0, top, z0]);
       u += len;
+    }
+
+    // Sous-face des volumes surélevés (passages, porches, encorbellements) : sinon on voit l'intérieur d'en dessous.
+    if (b.m) {
+      const contour: Vector2[] = [];
+      for (let k = 0; k < n; k++) contour.push(new Vector2(ring[k * 2], ring[k * 2 + 1]));
+      const v0 = geo.count, under = wallColor.map((v) => v * 0.55);
+      for (const p of contour) geo.vert(p.x, base, p.y, 0, -1, 0, p.x, p.y, under, [b.r, F_ORN, b.s, gavg]);
+      for (const [a, bb, c] of ShapeUtils.triangulateShape(contour, [])) upTri(geo, v0 + a, v0 + bb, v0 + c, false);
     }
 
     // Modénature en relief, uniquement de près (le LOD lointain garde le décor peint).
@@ -1350,9 +1441,10 @@ export function buildProps(roads: RoadData[], buildings: BuildingData[], g: Heig
       dist += len;
     }
     // Voitures garées le long du trottoir (rues secondaires à résidentielles), loin des carrefours.
-    if (r.c >= ROAD_CLASS.secondary && (r.w >= 5.5 || r.o)) {
-      const both = r.w >= 8;
-      const off2 = r.w / 2 - 1.0;
+    // Rue trop étroite (largeur OSM estimée) : une voiture garée y bloquerait la moitié de la chaussée.
+    if (r.c >= ROAD_CLASS.secondary && r.w >= 6) {
+      const both = r.w >= 9;
+      const off2 = r.w / 2 - 0.95;
       let d0 = 0;
       for (let k = 2; k < p.length; k += 2) {
         const ax = p[k - 2], az = p[k - 1], bx = p[k], bz = p[k + 1];

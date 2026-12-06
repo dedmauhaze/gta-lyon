@@ -4,7 +4,7 @@ import { loadTileData } from '../data/source.ts';
 import { fetchHeights, fetchPointHeight, orthoUrl } from '../data/terrain.ts';
 import { ROAD_CLASS } from '../data/types.ts';
 import {
-  buildBuildings, buildProps, plantGreen, type CanopyFn, buildRails, carveRoads, buildRoads, buildTerrain, buildTrees, buildWater, carveWater, ColliderAcc, computeWater, waterTester, fillWet, raiseBanks, waterMask,
+  buildBuildings, buildProps, openPassages, plantGreen, type CanopyFn, buildRails, carveRoads, buildRoads, buildTerrain, buildTrees, buildWater, carveWater, ColliderAcc, computeWater, waterTester, fillWet, raiseBanks, waterMask,
   type BridgeEnds,
 } from './build.ts';
 import type { BuiltTile, GeomArrays } from './buildTypes.ts';
@@ -110,7 +110,8 @@ async function build(i: number, j: number, lod: 'near' | 'far'): Promise<BuiltTi
   collider?.addGrid(quayed ? buildTerrain(ground) : terrain);
   const mask = quayed ? waterMask(water, b.minX, b.minZ, b.maxX - b.minX, 512) : null;
 
-  const buildings = buildBuildings(data.buildings, grid, collider);
+  // Passages sous immeuble : la voie traverse le rez-de-chaussée au lieu de buter contre un mur.
+  const buildings = buildBuildings(openPassages(data.buildings, data.roads, grid), grid, collider);
   let roads: GeomArrays | null = null;
   let rails: GeomArrays | null = null;
   let spawns: number[] = [];

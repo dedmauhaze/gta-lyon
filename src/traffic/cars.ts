@@ -64,8 +64,12 @@ interface CarModel { parts: Part[]; half: number; halfW: number; height: number;
 /** Manifeste des modèles Sketchfab (public/models/traffic/models.json, écrit par scripts/sketchfab.py). */
 interface ModelInfo { file: string; name: string; author: string; url: string; license: string; length: number; weight?: number }
 
+/** glTF partagés entre la circulation et les voitures garées (géométries et textures chargées une fois). */
+const gltfCache = new Map<string, ReturnType<GLTFLoader['loadAsync']>>();
+const loadGltf = (url: string) => gltfCache.get(url) ?? gltfCache.set(url, new GLTFLoader().loadAsync(url)).get(url)!;
+
 /** Rendu instancié : modèles détaillés (proches) et voiture simplifiée (loin). */
-class CarRenderer {
+export class CarRenderer {
   readonly group = new THREE.Group();
   /** 0 : voiture de base (silhouettes VARIANTS) ; suivants : modèles du manifeste. */
   readonly models: CarModel[] = [{ parts: [], half: CAR_HALF_LEN, halfW: 0.9, height: 1.3, wheelR: 0.37, weight: 1 }];
@@ -93,7 +97,7 @@ class CarRenderer {
 
   /** Pièces instanciées d'un glTF ; les roues sont les nœuds « Wheel… » (pivot = origine du nœud). */
   private async parts(url: string, scale: number, paintRe: RegExp) {
-    const gltf = await new GLTFLoader().loadAsync(url);
+    const gltf = await loadGltf(url);
     const model = gltf.scene;
     model.updateMatrixWorld(true);
     const S = new THREE.Matrix4().makeScale(scale, scale, scale);

@@ -2,6 +2,7 @@ import * as THREE from 'three/webgpu';
 import RAPIER from '@dimforge/rapier3d-compat';
 import { Renderer, type Quality } from './render/renderer.ts';
 import { TileManager } from './world/tileManager.ts';
+import { ParkedCars } from './render/parked.ts';
 import { Car } from './game/car.ts';
 import { Input } from './game/input.ts';
 import { ChaseCamera } from './game/camera.ts';
@@ -93,6 +94,11 @@ async function main() {
   traffic.quality = r.quality;
   r.scene.add(traffic.group);
   void traffic.load();
+  // Voitures garées : modèles détaillés de la circulation près de la caméra.
+  const parked = new ParkedCars();
+  parked.quality = r.quality;
+  r.scene.add(parked.renderer.group);
+  void parked.load('/models/npc-car.glb').catch((err) => console.warn('[stationnement] modèles indisponibles', err));
   const audio = new EngineAudio();
   const minimap = new Minimap($<HTMLCanvasElement>('minimap'));
   tiles.onTileChange = () => minimap.sync([...tiles.tiles.values()]);
@@ -166,6 +172,7 @@ async function main() {
 
     const pos = car.position;
     tiles.update(spawned ? pos.x : START.x, spawned ? pos.z : START.z);
+    parked.update([...tiles.tiles.values()].map((t) => t.group), r.camera.position.x, r.camera.position.z);
 
     if (!spawned) {
       const { ready, total } = tiles.readiness();
@@ -206,6 +213,7 @@ async function main() {
       r.setQuality(q);
       photo.quality = q;
       traffic.quality = q;
+      parked.quality = q;
       try { localStorage.setItem('quality', q); } catch { /* stockage indisponible */ }
       toast(`Qualité ${qualityLabel[q]}`);
     }
