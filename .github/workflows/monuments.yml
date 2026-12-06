@@ -1,0 +1,51 @@
+name: Monuments de Lyon (OSM + Sketchfab)
+
+on:
+  # Sans liste d'UID (scripts/monuments.txt vide) : inventaire OSM + candidats ; sinon téléchargement.
+  push:
+    paths:
+      - scripts/monuments.py
+      - scripts/monument_convert.py
+      - scripts/monuments.txt
+      - .github/workflows/monuments.yml
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  monuments:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Mode
+        id: m
+        run: |
+          U="$(grep -v '^#' scripts/monuments.txt 2>/dev/null | awk '{print $1}' | tr '\n' ' ')"
+          [ -n "${U// /}" ] && echo "mode=fetch" >> "$GITHUB_OUTPUT" || echo "mode=search" >> "$GITHUB_OUTPUT"
+      - name: Inventaire OSM et candidats Sketchfab
+        if: steps.m.outputs.mode == 'search'
+        run: |
+          pip install pillow
+          python scripts/monuments.py inventory scripts/data/monuments-osm.json
+          python scripts/monuments.py search scripts/data/monuments-osm.json /tmp/cand
+          mkdir -p scripts/monuments-candidates && cp /tmp/cand/sheet*.jpg /tmp/cand/candidates.json scripts/monuments-candidates/
+      - name: Téléchargement et conversion
+        if: steps.m.outputs.mode == 'fetch'
+        env:
+          SKETCHFAB_TOKEN: ${{ secrets.SKETCHFAB_TOKEN }}
+        run: |
+          pip install bpy
+          python scripts/monuments.py fetch /tmp/sf scripts/monuments.txt
+      - name: Commit
+        if: always()
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add scripts/data/monuments-osm.json scripts/monuments-candidates public/models/monuments 2>/dev/null || true
+          git diff --cached --quiet || git commit -m "Monuments : inventaire OSM / modèles Sketchfab"
+          git pull --rebase origin "${GITHUB_REF_NAME}" && git push origin HEAD:"${GITHUB_REF_NAME}"
