@@ -1563,6 +1563,16 @@ export const PARK_GATE = {
 export const PARK_STATUE = { x: STATUE[0], z: STATUE[1], yaw: Math.atan2(PARK_GATE.x - STATUE[0], PARK_GATE.z - STATUE[1]) };
 /** Lieux traités à part (modèle dédié) : pas de clôture générique dans ce rayon. */
 export const LANDMARK_CLEAR: [number, number, number][] = [[PARK_GATE.x, PARK_GATE.z, 10.6]];
+/** Pas d'arbre sur le massif de la statue ni dans la porte. */
+export const TREE_CLEAR: [number, number, number][] = [[PARK_STATUE.x, PARK_STATUE.z, 8], [PARK_GATE.x, PARK_GATE.z, 11]];
+export function clearTrees(trees: Float32Array): Float32Array {
+  const keep: number[] = [];
+  for (let k = 0; k < trees.length; k += 4) {
+    if (TREE_CLEAR.some(([x, z, r]) => Math.hypot(trees[k] - x, trees[k + 2] - z) < r)) continue;
+    for (let i = 0; i < 4; i++) keep.push(trees[k + i]);
+  }
+  return keep.length === trees.length ? trees : new Float32Array(keep);
+}
 
 export interface BarrierGeoms {
   iron: GeomArrays | null; wall: GeomArrays | null; hedge: GeomArrays | null;

@@ -4,7 +4,7 @@ import { loadTileData } from '../data/source.ts';
 import { fetchHeights, fetchPointHeight, orthoUrl } from '../data/terrain.ts';
 import { ROAD_CLASS } from '../data/types.ts';
 import {
-  buildBuildings, buildProps, openPassages, plantGreen, type CanopyFn, buildRails, carveRoads, buildRoads, buildTerrain, buildTrees, buildWater, carveWater, ColliderAcc, computeWater, waterTester, fillWet, raiseBanks, waterMask, greenMask, buildBarriers, plantShrubs,
+  buildBuildings, buildProps, openPassages, plantGreen, type CanopyFn, buildRails, carveRoads, buildRoads, buildTerrain, buildTrees, buildWater, carveWater, ColliderAcc, computeWater, waterTester, fillWet, raiseBanks, waterMask, greenMask, buildBarriers, plantShrubs, clearTrees,
   type BridgeEnds,
 } from './build.ts';
 import type { BuiltTile, GeomArrays } from './buildTypes.ts';
@@ -140,8 +140,8 @@ async function build(i: number, j: number, lod: 'near' | 'far'): Promise<BuiltTi
   };
 
   const inWater = waterTester(water.map((w) => w.ring));
-  const trees = buildTrees(data.trees, grid, thin(plantGreen(data.green ?? [], data.roads, data.buildings, data.trees,
-    inWater, b.minX, b.minZ, b.maxX - b.minX, data.green?.length ? canopyFrom(ortho, b.minX, b.minZ, b.maxX - b.minX) : null), near), data.roads);
+  const trees = clearTrees(buildTrees(data.trees, grid, thin(plantGreen(data.green ?? [], data.roads, data.buildings, data.trees,
+    inWater, b.minX, b.minZ, b.maxX - b.minX, data.green?.length ? canopyFrom(ortho, b.minX, b.minZ, b.maxX - b.minX) : null), near), data.roads));
   const flowers: number[] = [], landmarks: number[] = [];
   const barriers = near ? buildBarriers(data.barriers ?? [], data.gates ?? [], data.roads, grid, collider,
     { minX: b.minX, minZ: b.minZ, size: b.maxX - b.minX, flowers, landmarks }) : null;
