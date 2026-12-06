@@ -1581,7 +1581,8 @@ export const PARK_STATUE = { x: STATUE[0], z: STATUE[1], yaw: Math.atan2(PARK_GA
 /** Lieux traités à part (modèle dédié) : pas de clôture générique dans ce rayon. */
 export const LANDMARK_CLEAR: [number, number, number][] = [[PARK_GATE.x, PARK_GATE.z, 10.6]];
 /** Pas d'arbre sur le massif de la statue ni dans la porte. */
-export const TREE_CLEAR: [number, number, number][] = [[PARK_STATUE.x, PARK_STATUE.z, 12], [PARK_GATE.x, PARK_GATE.z, 11]];
+const PAIX_JUSTICE = lonLatToLocal(4.8475047, 45.7794036);
+export const TREE_CLEAR: [number, number, number][] = [[PARK_STATUE.x, PARK_STATUE.z, 12], [PARK_GATE.x, PARK_GATE.z, 11], [PAIX_JUSTICE[0], PAIX_JUSTICE[1], 7]];
 export function clearTrees(trees: Float32Array): Float32Array {
   const keep: number[] = [];
   for (let k = 0; k < trees.length; k += 4) {
@@ -1697,7 +1698,6 @@ const ISLE_O = [1488.6, -2485.5], ISLE_U = [0.7095, -0.7047], ISLE_N = [0.7047, 
 const isle = (along: number, perp: number): [number, number] =>
   [ISLE_O[0] + ISLE_U[0] * along + ISLE_N[0] * perp, ISLE_O[1] + ISLE_U[1] * along + ISLE_N[1] * perp];
 /** Ensemble pour la Paix et la Justice (X. de la Fraissinette, 1996), OSM node 1688883901. */
-const PAIX_JUSTICE = lonLatToLocal(4.8475047, 45.7794036);
 
 /** Prisme (polygone horizontal extrudé) : murs latéraux, dessus. */
 function prism(geo: Geom, ring: number[][], y0: number, y1: number, color: number[], info: number[]) {
