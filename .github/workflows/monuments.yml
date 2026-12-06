@@ -7,6 +7,7 @@ on:
       - scripts/monuments.py
       - scripts/monument_convert.py
       - scripts/monuments.txt
+      - scripts/monument-parts.txt
       - .github/workflows/monuments.yml
   workflow_dispatch:
 
@@ -34,6 +35,13 @@ jobs:
           python scripts/monuments.py inventory scripts/data/monuments-osm.json
           python scripts/monuments.py search scripts/data/monuments-osm.json /tmp/cand
           mkdir -p scripts/monuments-candidates && cp /tmp/cand/sheet*.jpg /tmp/cand/candidates.json scripts/monuments-candidates/
+      - name: Pièces libres pour les monuments sans scan
+        if: hashFiles('scripts/monument-parts.txt') != ''
+        run: |
+          pip install pillow
+          python scripts/monuments.py parts scripts/monument-parts.txt /tmp/parts
+          rm -rf scripts/monuments-candidates && mkdir -p scripts/monuments-candidates
+          cp /tmp/parts/sheet*.jpg /tmp/parts/candidates.json scripts/monuments-candidates/
       - name: Téléchargement et conversion
         if: steps.m.outputs.mode == 'fetch'
         env:

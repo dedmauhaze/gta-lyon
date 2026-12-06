@@ -111,6 +111,35 @@ def search(osm_file, out):
     sheets(out, len(rows))
 
 
+def parts(qfile, out):
+    """Pièces libres (personnages, chevaux, lions…) pour assembler les monuments sans scan : une requête par ligne."""
+    os.makedirs(out, exist_ok=True)
+    seen, rows = set(), []
+    for q in [l.strip() for l in open(qfile) if l.strip() and not l.startswith('#')]:
+        for lic in ('cc0', 'by', 'by-sa', 'by-nc', 'by-nc-sa'):
+            p = urllib.parse.urlencode({'type': 'models', 'q': q, 'downloadable': 'true', 'license': lic, 'count': 24, 'sort_by': '-likeCount'})
+            try: res = json.loads(get(f'{API}/search?{p}'))['results']
+            except Exception as ex: print('search', q, ex); continue
+            for m in res[:8]:
+                if m['uid'] in seen: continue
+                seen.add(m['uid'])
+                thumbs = sorted(m['thumbnails']['images'], key=lambda t: abs(t['width'] - 256))
+                rows.append({'uid': m['uid'], 'name': m['name'], 'user': m['user']['username'], 'faces': m['faceCount'],
+                             'likes': m['likeCount'], 'license': lic, 'url': m['viewerUrl'], 'q': q,
+                             'desc': (m.get('description') or '')[:200], 'thumb': thumbs[0]['url'] if thumbs else None})
+            time.sleep(0.3)
+    for i, r in enumerate(rows):
+        print(f"{i:3d} {r['uid']} {r['faces']:8d}f {r['likes']:5d}♥ {r['license']:9s} {r['name'][:60]} | {r['user']} | q={r['q']}")
+        if r['thumb']:
+            try:
+                with open(os.path.join(out, f"{i:03d}_{r['uid']}.jpg"), 'wb') as f: f.write(get(r['thumb']))
+            except Exception as ex: print('  vignette:', ex)
+    json.dump(rows, open(os.path.join(out, 'candidates.json'), 'w'), indent=1, ensure_ascii=False)
+    sys.path.insert(0, os.path.dirname(__file__))
+    from sketchfab import sheets
+    sheets(out, len(rows))
+
+
 def fetch(raw, listfile, dst='public/models/monuments'):
     """Ligne : uid hauteur_m rot_deg fichier osm|lat,lon [cap_deg] [Titre…]  → modèle converti + manifeste monuments.json."""
     token = os.environ.get('SKETCHFAB_TOKEN')
@@ -161,4 +190,4 @@ def fetch(raw, listfile, dst='public/models/monuments'):
 
 if __name__ == '__main__':
     cmd, *a = sys.argv[1:]
-    {'inventory': lambda: inventory(a[0]), 'search': lambda: search(a[0], a[1]), 'fetch': lambda: fetch(a[0], a[1])}[cmd]()
+    {'inventory': lambda: inventory(a[0]), 'search': lambda: search(a[0], a[1]), 'parts': lambda: parts(a[0], a[1]), 'fetch': lambda: fetch(a[0], a[1])}[cmd]()
