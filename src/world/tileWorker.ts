@@ -125,7 +125,7 @@ async function build(i: number, j: number, lod: 'near' | 'far'): Promise<BuiltTi
       const [a, c] = await Promise.all([fetchPointHeight(r.e[0], r.e[1]), fetchPointHeight(r.e[2], r.e[3])]);
       bridgeEnds[idx] = [a, c];
     }));
-    const built = buildRoads(data.roads, grid, bridgeEnds, collider, waterTester(water.map((w) => w.ring)),
+    const built = buildRoads(data.roads, grid, bridgeEnds, collider, waterTester(water),
       quayed ? { water, vis, size: b.maxX - b.minX } : undefined);
     roads = built.geom;
     spawns = built.spawns;
@@ -136,10 +136,11 @@ async function build(i: number, j: number, lod: 'near' | 'far'): Promise<BuiltTi
   const map = {
     roads: data.roads.filter((r) => r.c <= ROAD_CLASS.pedestrian).map((r) => ({ pts: new Float32Array(r.pts), w: r.w, c: r.c })),
     water: water.map((w) => new Float32Array(w.ring)),
+    islands: (data.islands ?? []).map((r) => new Float32Array(r)),
     buildings: data.buildings.map((bd) => new Float32Array(bd.pts)),
   };
 
-  const inWater = waterTester(water.map((w) => w.ring));
+  const inWater = waterTester(water);
   const trees = clearTrees(buildTrees(data.trees, grid, thin(plantGreen(data.green ?? [], data.roads, data.buildings, data.trees,
     inWater, b.minX, b.minZ, b.maxX - b.minX, data.green?.length ? canopyFrom(ortho, b.minX, b.minZ, b.maxX - b.minX) : null), near), data.roads));
   const flowers: number[] = [], landmarks: number[] = [];

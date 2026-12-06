@@ -52,19 +52,26 @@ export function pointInPolygon(x: number, z: number, ring: number[]): boolean {
 // Eau : niveau par polygone, puis abaissement du relief sous la surface.
 // ---------------------------------------------------------------------------
 
-export interface WaterBody { ring: number[]; level: number }
+export interface WaterBody { ring: number[]; level: number; holes: number[][] }
+
+/** Point dans le plan d'eau, hors de ses îles. */
+export function inBody(x: number, z: number, w: { ring: number[]; holes: number[][] }): boolean {
+  return pointInPolygon(x, z, w.ring) && !w.holes.some((h) => pointInPolygon(x, z, h));
+}
 
 export function computeWater(data: TileData, g: HeightGrid): WaterBody[] {
+  const isles = data.islands ?? [];
   return data.water.map((ring) => {
+    const holes = isles.filter((h) => pointInPolygon(h[0], h[1], ring));
     const samples: number[] = [];
     for (let r = 0; r < g.n; r++) for (let c = 0; c < g.n; c++) {
       const x = g.minX + c * g.step, z = g.minZ + r * g.step;
-      if (pointInPolygon(x, z, ring)) samples.push(g.h[r * g.n + c]);
+      if (inBody(x, z, { ring, holes })) samples.push(g.h[r * g.n + c]);
     }
     if (!samples.length) for (let k = 0; k < ring.length; k += 2) samples.push(sampleHeight(g, ring[k], ring[k + 1]));
     samples.sort((a, b) => a - b);
     // Le MNT représente la surface de l'eau : on prend un bas quantile pour ignorer les berges.
-    return { ring, level: samples[Math.floor(samples.length * 0.1)] };
+    return { ring, holes, level: samples[Math.floor(samples.length * 0.1)] };
   });
 }
 
@@ -72,7 +79,7 @@ export function carveWater(g: HeightGrid, water: WaterBody[]) {
   for (const w of water) {
     for (let r = 0; r < g.n; r++) for (let c = 0; c < g.n; c++) {
       const x = g.minX + c * g.step, z = g.minZ + r * g.step;
-      if (pointInPolygon(x, z, w.ring)) g.h[r * g.n + c] = Math.min(g.h[r * g.n + c], w.level - 2);
+      if (inBody(x, z, w)) g.h[r * g.n + c] = Math.min(g.h[r * g.n + c], w.level - 2);
     }
   }
 }
@@ -82,10 +89,11 @@ export function buildWater(water: WaterBody[]): GeomArrays | null {
   for (const w of water) {
     const contour: Vector2[] = [];
     for (let k = 0; k < w.ring.length; k += 2) contour.push(new Vector2(w.ring[k], w.ring[k + 1]));
-    const tris = ShapeUtils.triangulateShape(contour, []);
+    const holes = w.holes.map((h) => { const v: Vector2[] = []; for (let k = 0; k < h.length; k += 2) v.push(new Vector2(h[k], h[k + 1])); return v; });
+    const tris = ShapeUtils.triangulateShape(contour, holes);
     const base = geo.count;
     const y = w.level + 0.15;
-    for (const p of contour) geo.vert(p.x, y, p.y, 0, 1, 0, p.x, p.y, [1, 1, 1], [0, 0, 0, 0]);
+    for (const p of [...contour, ...holes.flat()]) geo.vert(p.x, y, p.y, 0, 1, 0, p.x, p.y, [1, 1, 1], [0, 0, 0, 0]);
     for (const [a, b, c] of tris) upTri(geo, base + a, base + b, base + c);
   }
   return geo.toArrays();
@@ -101,7 +109,7 @@ export function fillWet(g: HeightGrid, water: WaterBody[]): HeightGrid {
   for (const w of water) {
     for (let r = 0; r < n; r++) for (let c = 0; c < n; c++) {
       if (wet[r * n + c]) continue;
-      if (pointInPolygon(g.minX + c * g.step, g.minZ + r * g.step, w.ring)) wet[r * n + c] = 1;
+      if (inBody(g.minX + c * g.step, g.minZ + r * g.step, w)) wet[r * n + c] = 1;
     }
   }
   const h = g.h.slice();
@@ -133,7 +141,7 @@ export function raiseBanks(g: HeightGrid, water: WaterBody[], roads: RoadData[],
   let front: number[] = [];
   for (const w of water) for (let r = 0; r < n; r++) for (let c = 0; c < n; c++) {
     const k = r * n + c;
-    if (dist[k] && pointInPolygon(g.minX + c * g.step, g.minZ + r * g.step, w.ring)) { dist[k] = 0; front.push(k); }
+    if (dist[k] && inBody(g.minX + c * g.step, g.minZ + r * g.step, w)) { dist[k] = 0; front.push(k); }
   }
   if (!front.length) return g;
   for (let d = 1; d <= K + 2 && front.length; d++) {
@@ -172,14 +180,14 @@ export function raiseBanks(g: HeightGrid, water: WaterBody[], roads: RoadData[],
 }
 
 /** Masque du fleuve (M×M, 255 = eau) par balayage de lignes, aligné sur les UV du relief. */
-export function waterMask(water: { ring: number[] }[], minX: number, minZ: number, size: number, M: number,
+export function waterMask(water: { ring: number[]; holes?: number[][] }[], minX: number, minZ: number, size: number, M: number,
   value = 255, out = new Uint8Array(M * M)): Uint8Array {
   const px = size / M;
   for (let row = 0; row < M; row++) {
     const z = minZ + (row + 0.5) * px;
     for (const w of water) {
-      const r = w.ring, xs: number[] = [];
-      for (let i = 0, j = r.length - 2; i < r.length; j = i, i += 2) {
+      const xs: number[] = [];
+      for (const r of [w.ring, ...(w.holes ?? [])]) for (let i = 0, j = r.length - 2; i < r.length; j = i, i += 2) {
         const zi = r[i + 1], zj = r[j + 1];
         if ((zi > z) !== (zj > z)) xs.push(r[i] + ((r[j] - r[i]) * (z - zi)) / (zj - zi));
       }
@@ -752,15 +760,16 @@ function distToPolyline(x: number, z: number, p: number[]): number {
 }
 
 /** Test « point dans l'eau » avec boîtes englobantes (les voies ne passent jamais réellement sur l'eau hors ponts). */
-export function waterTester(rings: number[][]): (x: number, z: number) => boolean {
+export function waterTester(bodies: { ring: number[]; holes: number[][] }[]): (x: number, z: number) => boolean {
+  const rings = bodies.map((w) => w.ring);
   const boxes = rings.map((r) => {
     let x0 = Infinity, z0 = Infinity, x1 = -Infinity, z1 = -Infinity;
     for (let k = 0; k < r.length; k += 2) { x0 = Math.min(x0, r[k]); x1 = Math.max(x1, r[k]); z0 = Math.min(z0, r[k + 1]); z1 = Math.max(z1, r[k + 1]); }
     return [x0, z0, x1, z1];
   });
-  return (x, z) => rings.some((r, i) => {
+  return (x, z) => bodies.some((_, i) => {
     const b = boxes[i];
-    return x >= b[0] && x <= b[2] && z >= b[1] && z <= b[3] && pointInPolygon(x, z, r);
+    return x >= b[0] && x <= b[2] && z >= b[1] && z <= b[3] && inBody(x, z, bodies[i]);
   });
 }
 
@@ -1572,7 +1581,7 @@ export const PARK_STATUE = { x: STATUE[0], z: STATUE[1], yaw: Math.atan2(PARK_GA
 /** Lieux traités à part (modèle dédié) : pas de clôture générique dans ce rayon. */
 export const LANDMARK_CLEAR: [number, number, number][] = [[PARK_GATE.x, PARK_GATE.z, 10.6]];
 /** Pas d'arbre sur le massif de la statue ni dans la porte. */
-export const TREE_CLEAR: [number, number, number][] = [[PARK_STATUE.x, PARK_STATUE.z, 7], [PARK_GATE.x, PARK_GATE.z, 11]];
+export const TREE_CLEAR: [number, number, number][] = [[PARK_STATUE.x, PARK_STATUE.z, 12], [PARK_GATE.x, PARK_GATE.z, 11]];
 export function clearTrees(trees: Float32Array): Float32Array {
   const keep: number[] = [];
   for (let k = 0; k < trees.length; k += 4) {

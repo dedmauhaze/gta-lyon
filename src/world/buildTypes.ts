@@ -37,7 +37,7 @@ export interface BuiltTile {
   /** Espaces verts OSM (256×256, 2 canaux) : R 255 herbe forcée / 150 parc ; G places piétonnes (255 parc, 128 ville). */
   greenMask: Uint8Array | null;
   /** Minicarte : polylignes de routes et polygones (coordonnées locales). */
-  map: { roads: { pts: Float32Array; w: number; c: number }[]; water: Float32Array[]; buildings: Float32Array[] };
+  map: { roads: { pts: Float32Array; w: number; c: number }[]; water: Float32Array[]; islands: Float32Array[]; buildings: Float32Array[] };
   /** Points de route carrossables pour (ré)apparaître : [x, y, z, cap] × n. */
   spawns: Float32Array;
   /** Proche : réseau de circulation (axes des voies) et passages piétons [x, z, ux, uz, demi-largeur] × n. */

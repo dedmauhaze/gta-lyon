@@ -155,6 +155,7 @@ export function processOsm(json: OverpassJson, i: number, j: number, b: TileBoun
   const roads: RoadData[] = [];
   const buildings: BuildingData[] = [];
   const water: number[][] = [];
+  const islands: number[][] = [];
   const trams: number[][] = [];
   const trees: number[] = [];
   const green: GreenArea[] = [];
@@ -220,6 +221,8 @@ export function processOsm(json: OverpassJson, i: number, j: number, b: TileBoun
         if (!inside(cx, cz)) continue;
         if (signedArea(ring) < 0) ring = reversePts(ring);
         seenBuildings.add(el.id);
+        // Kiosque, édicule, local technique : sans hauteur connue, une petite emprise ne fait pas une tour de 20 m.
+        if (!tags.height && !tags['building:levels'] && Math.abs(signedArea(ring)) < 30) info.h = Math.min(info.h, 3.5 + info.r);
         buildings.push({ pts: round(ring), ...info });
       } else if (tags.railway === 'tram') {
         for (const piece of clipPolyline(pts, b)) trams.push(round(piece));
@@ -257,7 +260,15 @@ export function processOsm(json: OverpassJson, i: number, j: number, b: TileBoun
         const clipped = clipPolygon(ring, b);
         if (clipped.length) water.push(round(clipped));
       }
+      // Îles (membres « inner ») : terre ferme au milieu de l'eau (Île du Souvenir, Grande Île du parc…).
+      const inners = (el.members ?? [])
+        .filter((m) => m.type === 'way' && m.role === 'inner' && m.geometry && m.geometry.length > 1)
+        .map((m) => toLocal(m.geometry!));
+      for (const ring of stitchRings(inners)) {
+        const clipped = clipPolygon(ring, b);
+        if (clipped.length) islands.push(round(clipped));
+      }
     }
   }
-  return { v: 1, i, j, roads, buildings, water, trams, trees, green, barriers, gates };
+  return { v: 1, i, j, roads, buildings, water, islands, trams, trees, green, barriers, gates };
 }

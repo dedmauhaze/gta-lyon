@@ -45,6 +45,8 @@ export class Minimap {
     g.fillRect(0, 0, px, px);
     g.fillStyle = '#2f6a8f';
     for (const w of t.map.water) { poly(w); g.fill(); }
+    g.fillStyle = '#2a3036';
+    for (const w of t.map.islands) { poly(w); g.fill(); }
     g.fillStyle = '#454c54';
     for (const b of t.map.buildings) { poly(b); g.fill(); }
     g.lineCap = 'round';

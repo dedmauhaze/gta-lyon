@@ -35,6 +35,8 @@ export interface TileData {
   buildings: BuildingData[];
   /** Polygones d'eau (anneaux extérieurs). */
   water: number[][];
+  /** Îles dans les plans d'eau (anneaux « inner » des multipolygones). */
+  islands?: number[][];
   /** Polylignes de tramway. */
   trams: number[][];
   /** Arbres isolés [x0, z0, ...]. */
