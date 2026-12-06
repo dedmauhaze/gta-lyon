@@ -19,7 +19,7 @@ LICENSE_URL = {
     'by-nc': 'https://creativecommons.org/licenses/by-nc/4.0/',
     'by-nc-sa': 'https://creativecommons.org/licenses/by-nc-sa/4.0/',
 }
-OVERPASS = ['https://overpass-api.de/api/interpreter', 'https://maps.mail.ru/osm/tools/overpass/api/interpreter',
+OVERPASS = ['https://overpass.kumi.systems/api/interpreter', 'https://overpass-api.de/api/interpreter', 'https://maps.mail.ru/osm/tools/overpass/api/interpreter',
             'https://overpass.private.coffee/api/interpreter']
 BBOX = (45.69, 4.76, 45.83, 4.96)  # WORLD_BOUNDS (src/config.ts)
 UA = {'User-Agent': 'gta-lyon-monuments/1.0 (open-source game)'}
@@ -36,29 +36,27 @@ def get(url, token=None, data=None):
 def inventory(out):
     s, w, n, e = BBOX
     q = f"""[out:json][timeout:180];
-area["leisure"="park"]["name"="Parc de la Tête d'Or"]->.parc;
 (
   nwr["tourism"="artwork"]["artwork_type"~"statue|sculpture|bust|relief|installation"]({s},{w},{n},{e});
   nwr["historic"~"memorial|monument"]["memorial"~"statue|bust|war_memorial|obelisk|column|sculpture|stele"]({s},{w},{n},{e});
   nwr["historic"="monument"]({s},{w},{n},{e});
   nwr["amenity"="fountain"]["name"]({s},{w},{n},{e});
   nwr["man_made"="obelisk"]({s},{w},{n},{e});
-)->.all;
-nwr.all(area.parc)->.inparc;
-(.all; - .inparc;);
+);
 out center tags;"""
     data = None
-    for i in range(6):
+    for i in range(12):
         try:
             data = json.loads(get(OVERPASS[i % len(OVERPASS)], data=urllib.parse.urlencode({'data': q}).encode())); break
         except Exception as ex:
-            print('overpass', ex); time.sleep(10)
+            print('overpass', OVERPASS[i % len(OVERPASS)], ex); time.sleep(20)
     rows = []
     for el in data['elements']:
         t = el.get('tags', {})
         lat = el.get('lat') or el.get('center', {}).get('lat')
         lon = el.get('lon') or el.get('center', {}).get('lon')
         if lat is None: continue
+        if 45.7700 < lat < 45.7860 and 4.8420 < lon < 4.8600: continue  # parc de la Tête d'Or (fil dédié)
         rows.append({'osm': f"{el['type']}/{el['id']}", 'lat': lat, 'lon': lon, 'name': t.get('name') or t.get('description') or '',
                      'kind': t.get('artwork_type') or t.get('memorial') or t.get('historic') or t.get('amenity') or t.get('man_made'),
                      'artist': t.get('artist_name') or t.get('artist:name') or '', 'material': t.get('material', ''),
