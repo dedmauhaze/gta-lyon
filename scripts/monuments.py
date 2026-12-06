@@ -112,7 +112,7 @@ def search(osm_file, out):
 
 
 def fetch(raw, listfile, dst='public/models/monuments'):
-    """Ligne : uid hauteur_m rot_deg fichier osm|lat,lon [cap_deg]  → modèle converti + manifeste monuments.json."""
+    """Ligne : uid hauteur_m rot_deg fichier osm|lat,lon [cap_deg] [Titre…]  → modèle converti + manifeste monuments.json."""
     token = os.environ.get('SKETCHFAB_TOKEN')
     if not token:
         print('::warning::secret SKETCHFAB_TOKEN absent'); return
@@ -120,10 +120,15 @@ def fetch(raw, listfile, dst='public/models/monuments'):
     man = os.path.join(dst, 'monuments.json')
     meta = {m['file']: m for m in (json.load(open(man)) if os.path.exists(man) else [])}
     failed = []
+    osm = {r['osm']: r for r in json.load(open('scripts/data/monuments-osm.json'))}
     for line in open(listfile):
         line = line.split('#')[0].split()
         if not line: continue
-        uid, height, rot, name = line[0], float(line[1]), float(line[2]), line[3]
+        uid, height, rot, name, where = line[0], float(line[1]), float(line[2]), line[3], line[4]
+        heading = float(line[5]) if len(line) > 5 else 0.0
+        title = ' '.join(line[6:])
+        if where in osm: lat, lon, title = osm[where]['lat'], osm[where]['lon'], title or osm[where]['name']
+        else: lat, lon = map(float, where.split(','))
         try:
             m = json.loads(get(f'{API}/models/{uid}'))
             L = m.get('license') or {}
@@ -140,7 +145,8 @@ def fetch(raw, listfile, dst='public/models/monuments'):
                 if r.returncode: raise RuntimeError('conversion')
             meta[name + '.glb'] = {'file': name + '.glb', 'uid': uid, 'name': m['name'],
                                    'author': m['user']['displayName'] or m['user']['username'], 'profile': m['user']['profileUrl'],
-                                   'url': m['viewerUrl'], 'license': lic, 'licenseLabel': L.get('label'), 'height': height}
+                                   'url': m['viewerUrl'], 'license': lic, 'licenseLabel': L.get('label'), 'height': height,
+                                   'title': title, 'lat': lat, 'lon': lon, 'heading': heading, 'osm': where if where in osm else ''}
         except Exception as ex:
             failed.append(name); print(f'::error::{name} ({uid}) : {ex}')
     json.dump(list(meta.values()), open(man, 'w'), indent=1, ensure_ascii=False)
