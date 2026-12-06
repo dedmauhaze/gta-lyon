@@ -38,23 +38,15 @@
    "rpm": 937
   },
   {
-   "file": "engine-on-1300.flac",
-   "rpm": 1300
-  },
-  {
-   "file": "engine-on-1650.flac",
-   "rpm": 1650
-  },
-  {
-   "file": "engine-on-2000.flac",
+   "file": "engine-off-2000.flac",
    "rpm": 2000
   },
   {
-   "file": "engine-on-2400.flac",
+   "file": "engine-off-2400.flac",
    "rpm": 2400
   },
   {
-   "file": "engine-on-2800.flac",
+   "file": "engine-off-2800.flac",
    "rpm": 2800
   },
   {
@@ -96,14 +88,6 @@
    "rpm": 937
   },
   {
-   "file": "engine-off-1300.flac",
-   "rpm": 1300
-  },
-  {
-   "file": "engine-off-1650.flac",
-   "rpm": 1650
-  },
-  {
    "file": "engine-off-2000.flac",
    "rpm": 2000
   },
@@ -142,10 +126,6 @@
   {
    "file": "engine-off-5600.flac",
    "rpm": 5600
-  },
-  {
-   "file": "engine-off-6000.flac",
-   "rpm": 6000
   }
  ],
  "impact": [

@@ -16,7 +16,6 @@ import numpy as np
 SR = 32000
 OUT = 'public/audio/'
 HOP = 0.004
-rng = np.random.default_rng(7)
 
 # Hyundai i30 (Commons, CC BY 3.0). (début, fin, F de départ en Hz) ; le sens (montée/descente) classe le grain.
 SEGMENTS = [
@@ -70,49 +69,74 @@ def grain(x, t, c, n0, F, firings=8):
     return np.interp(tt * SR, np.arange(len(x)), x)
 
 
-def granular(x, tracks, F, kind, seconds=1.4, tol=0.06):
-    cands = []
+def runs(x, tracks, F, kind, tol):
+    """Passages continus où le régime reste proche de F, ramenés exactement à F (du plus long au plus court)."""
+    out = []
     for t, f, c, slope in tracks:
-        for n0 in range(0, int(c[-1]) - 9):
-            k = np.searchsorted(c, n0 + 4)
-            if k >= len(f): break
-            if abs(f[k] / F - 1) > tol: continue
-            s = slope[k]
-            if (kind == 'on' and s < 8) or (kind == 'off' and s > -8): continue
-            cands.append((t, c, n0, abs(f[k] / F - 1)))
-    # Écarte les grains trop faibles (silences, bascule du micro) : ils feraient des trous.
-    if cands:
-        e = np.array([np.sqrt(np.mean(grain(x, t, c, n0, F) ** 2)) for t, c, n0, _ in cands])
-        cands = [g for g, v in zip(cands, e) if v > 0.4 * np.median(e)]
-    if len(cands) < 3:
-        return None, len(cands)
-    hop = int(round(4 / F * SR))  # un cycle moteur
-    L = hop * max(4, int(round(seconds * F / 4)))
-    out = np.zeros(L); wsum = np.zeros(L)
-    pos = 0; last = None
-    while pos < L:
-        i = int(rng.integers(len(cands)))
-        if i == last and len(cands) > 1: continue
-        last = i
-        t, c, n0, _ = cands[i]
-        g = grain(x, t, c, n0, F)
-        g = g[:2 * hop]
-        if len(g) < 2 * hop: g = np.pad(g, (0, 2 * hop - len(g)))
-        win = np.hanning(2 * hop)
-        g = (g - g.mean()) * win
-        # Recalage fin sur l'allumage déjà présent (±1/2 période d'allumage).
-        half = hop // 8
-        idx = (pos + np.arange(2 * hop)) % L
-        if pos > 0:
-            best, bd = -1e18, 0
-            for d in range(-half, half + 1, 2):
-                v = np.dot(np.roll(g, d)[: hop], out[idx[: hop]])
-                if v > best: best, bd = v, d
-            g = np.roll(g, bd)
-        np.add.at(out, idx, g)
-        np.add.at(wsum, idx, win)
-        pos += hop
-    return out / np.maximum(wsum, 1e-3), len(cands)
+        ok = np.abs(f / F - 1) <= tol
+        if kind == 'on': ok &= slope > 8
+        elif kind == 'off': ok &= slope < -8
+        edges = np.flatnonzero(np.diff(np.concatenate([[0], ok.astype(int), [0]])))
+        for i0, i1 in zip(edges[::2], edges[1::2]):
+            n0, n1 = int(np.ceil(c[i0])), int(np.floor(c[i1 - 1]))
+            if n1 - n0 < 16:  # au moins 4 cycles moteur
+                continue
+            g = grain(x, t, c, n0, F, firings=n1 - n0)
+            if np.sqrt(np.mean(g ** 2)) > 1e-4:
+                out.append(g)
+    return sorted(out, key=len, reverse=True)
+
+
+def splice(a, b, nx, search):
+    """Raccorde b à la suite de a : recalage par corrélation puis fondu enchaîné à puissance constante."""
+    head = a[-nx:]
+    best, bd = -1e18, 0
+    for d in range(0, search):
+        if d + nx > len(b): break
+        v = np.dot(head, b[d:d + nx]) / (np.linalg.norm(b[d:d + nx]) + 1e-9)
+        if v > best: best, bd = v, d
+    b = b[bd:]
+    r = np.linspace(0, 1, nx)
+    mid = head * np.cos(r * np.pi / 2) + b[:nx] * np.sin(r * np.pi / 2)
+    return np.concatenate([a[:-nx], mid, b[nx:]])
+
+
+def continuous(x, tracks, F, kind, seconds=1.6, tol=0.08):
+    """Boucle « figée » au régime F à partir des passages enregistrés.
+
+    Les passages continus proches de F sont accordés exactement à F puis mis bout à bout. On les relit
+    ensuite par addition-recouvrement synchronisée (grains de deux cycles moteur, un cycle d'avance) en
+    déplaçant le point de lecture d'un seul allumage par cycle, en aller-retour : deux grains voisins
+    sont presque identiques, le son reste continu (pas de gargouillis) et la boucle se referme seule.
+    """
+    R = runs(x, tracks, F, kind, tol)
+    if not R:
+        return None, 0
+    cyc = 4 / F * SR  # un cycle moteur (4 allumages), en échantillons
+    nx = int(round(cyc))
+    y = R[0]
+    for r in R[1:4]:
+        y = splice(y, r, nx, max(4, int(SR / F / 2)))
+    fire = SR / F
+    M = int((len(y) - 2 * cyc) / fire)  # positions de lecture possibles (en allumages)
+    if M < 4:
+        return None, len(R)
+    path = list(range(M)) + list(range(M - 2, 0, -1))
+    # Au moins `seconds` : on répète l'aller-retour si le matériau est court.
+    while len(path) * cyc < seconds * SR * 0.7:
+        path += path
+    G = int(round(2 * cyc))
+    win = np.hanning(G + 1)[:G]  # périodique : somme constante à 50 % de recouvrement
+    L = int(round(len(path) * cyc))
+    out = np.zeros(L)
+    for k, pos in enumerate(path):
+        o = int(round(pos * fire))
+        g = y[o:o + G]
+        if len(g) < G: g = np.pad(g, (0, G - len(g)))
+        start = int(round(k * cyc))
+        idx = (start + np.arange(G)) % L
+        np.add.at(out, idx, g * win)
+    return out, len(R)
 
 
 def write(y, name, rms=0.16):
@@ -150,21 +174,26 @@ def main():
     cand = np.linspace(26, 38, 2000)
     F = float(cand[np.argmax(sum(np.interp(cand * h, fr, S) for h in range(1, 13)))])
     t = np.arange(a, b, HOP); f = np.full(len(t), F)
-    loop, n = granular(x, [(t, f, phase_map(t, f), np.full(len(t), 10.0))], F, 'on', seconds=2.5, tol=0.08)
+    loop, n = continuous(x, [(t, f, phase_map(t, f), np.full(len(t), 10.0))], F, 'on', seconds=3.0)
     write(loop, 'engine-idle.flac', 0.12)
     for b in banks: banks[b].append({'file': 'engine-idle.flac', 'rpm': round(F * 30)})
-    print(f'ralenti {F * 30:.0f} tr/min, {n} grains')
+    print(f'ralenti {F * 30:.0f} tr/min, {n} passage(s)')
     for kind in ('on', 'off'):
         for rpm in TARGET:
-            loop, n = granular(x, tracks, rpm / 30, kind)
-            if n < 12:  # peu de matière à ce régime : tolérance élargie pour varier les grains
-                loop, n = granular(x, tracks, rpm / 30, kind, tol=0.1)
+            loop, n = continuous(x, tracks, rpm / 30, kind)
+            if loop is None:  # peu de matière : tolérance élargie
+                loop, n = continuous(x, tracks, rpm / 30, kind, tol=0.14)
             if loop is None:
-                print(f'{kind} {rpm}: trop peu de grains ({n})'); continue
+                print(f'{kind} {rpm}: aucun passage'); continue
             name = f'engine-{kind}-{rpm}.flac'
             write(loop, name, 0.16 if kind == 'on' else 0.13)
             banks[kind].append({'file': name, 'rpm': rpm})
-            print(f'{name}: {n} grains, {len(loop) / SR:.2f} s')
+            print(f'{name}: {n} passages, {len(loop) / SR:.2f} s')
+    # Bas régime en charge : les coups de gaz montent trop vite pour fournir de la matière ; on reprend
+    # les boucles hors charge correspondantes (le filtre de charge du jeu les éclaircit sous l'accélérateur).
+    low = min((e['rpm'] for e in banks['on'] if e['file'] != 'engine-idle.flac'), default=0)
+    banks['on'] += [e for e in banks['off'] if 1000 < e['rpm'] < low]
+    banks['on'].sort(key=lambda e: e['rpm'])
     m = json.load(open(OUT + 'manifest.json'))
     m['engineOn'], m['engineOff'] = banks['on'], banks['off']
     json.dump(m, open(OUT + 'manifest.json', 'w'), indent=1, ensure_ascii=False)
