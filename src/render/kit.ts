@@ -8,6 +8,7 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
  */
 interface PrefabDef { type: number; x: [number, number]; z: [number, number]; ox: number; oz: number }
 const DEFS: PrefabDef[] = [
+  { type: 3, x: [-14.9, -12.7], z: [-4.0, -2.8], ox: -13.8, oz: -3.5 }, // banc (lattes bois, piétement acier)
   { type: 5, x: [-11.6, -10.8], z: [-4.3, -3.3], ox: -11.2, oz: -3.8 }, // corbeille
   { type: 6, x: [-6.7, -4.1], z: [-3.2, -2.0], ox: -5.4, oz: -2.6 }, // arceaux vélo (3)
   { type: 7, x: [11.8, 12.6], z: [-1.1, -0.3], ox: 12.2, oz: -0.7 }, // borne incendie

@@ -11,8 +11,9 @@ import { createParkedCarGeometries, createParkedCarMaterial, createPropGeometrie
 const CAR_TYPE = 4;
 import {
   createBuildingMaterial, createRailMaterial, createRoadMaterial, createTerrainMaterial, createTreeGeometry,
-  createTreeMaterial, createWaterMaterial, hybrid, TREE_VARIANTS,
+  createTreeMaterial, createWaterMaterial, createRailingMaterial, createWallMaterial, createHedgeMaterial, createGiltMaterial, createLanternMaterial, hybrid, TREE_VARIANTS,
 } from '../render/materials.ts';
+import { Vegetation } from '../render/vegetation.ts';
 
 type Lod = 'near' | 'far';
 
@@ -70,6 +71,9 @@ export class TileManager {
   private readonly railMat = createRailMaterial();
   private readonly treeGeos = Array.from({ length: TREE_VARIANTS }, (_, v) => createTreeGeometry(v));
   private readonly treeMat = createTreeMaterial();
+  private readonly barrierMats = { iron: createRailingMaterial(), wall: createWallMaterial(), hedge: createHedgeMaterial(), gold: createGiltMaterial(), glass: createLanternMaterial() };
+  /** Végétation basse des parcs (rosiers et fleurs par tuile ; arbustes détaillés autour de la caméra). */
+  readonly vegetation = new Vegetation();
   private readonly propGeos = createPropGeometries();
   private readonly carGeos = createParkedCarGeometries();
   private readonly propMats = createPropMaterials();
@@ -99,6 +103,11 @@ export class TileManager {
   private addKit(group: THREE.Group, props: Float32Array) {
     if (!this.kit || group.userData.kit) return;
     group.userData.kit = true;
+    // Kit chargé après la tuile : on retire les versions procédurales des gabarits qu'il remplace.
+    for (const o of group.children.filter((c) => c.name === 'props' && this.kit!.has(c.userData.propType))) {
+      (o as THREE.InstancedMesh).dispose();
+      group.remove(o);
+    }
     const mtx = new THREE.Matrix4(), q = new THREE.Quaternion(), one = new THREE.Vector3(1, 1, 1), p = new THREE.Vector3(), up = new THREE.Vector3(0, 1, 0);
     for (const [type, parts] of this.kit) {
       const idx: number[] = [];
@@ -235,8 +244,16 @@ export class TileManager {
       maskTex.wrapS = maskTex.wrapT = THREE.ClampToEdgeWrapping;
       maskTex.needsUpdate = true;
     }
-    const terrainMat = createTerrainMaterial(texture, maskTex);
+    let grassTex: THREE.DataTexture | null = null;
+    if (data.greenMask) {
+      grassTex = new THREE.DataTexture(data.greenMask, 256, 256, THREE.RGFormat, THREE.UnsignedByteType);
+      grassTex.magFilter = grassTex.minFilter = THREE.LinearFilter;
+      grassTex.wrapS = grassTex.wrapT = THREE.ClampToEdgeWrapping;
+      grassTex.needsUpdate = true;
+    }
+    const terrainMat = createTerrainMaterial(texture, maskTex, grassTex);
     if (maskTex) terrainMat.userData.mask = maskTex;
+    if (grassTex) terrainMat.userData.grass = grassTex;
     const terrain = new THREE.Mesh(toGeometry(data.terrain), terrainMat);
     terrain.receiveShadow = true;
     terrain.name = 'terrain';
@@ -266,6 +283,22 @@ export class TileManager {
       m.receiveShadow = true;
       m.name = 'water';
       group.add(m);
+    }
+    if (data.barriers) {
+      for (const k of ['iron', 'wall', 'hedge', 'gold', 'glass'] as const) {
+        const g = data.barriers[k];
+        if (!g) continue;
+        const m = new THREE.Mesh(toGeometry(g), this.barrierMats[k]);
+        m.castShadow = k === 'wall' || k === 'hedge';
+        m.receiveShadow = true;
+        m.name = 'barriers';
+        group.add(m);
+      }
+    }
+    if (data.landmarks.length) group.userData.landmarks = data.landmarks;
+    if (data.shrubs.length) {
+      group.userData.shrubs = data.shrubs;
+      this.vegetation.addTileBlooms(group, data.shrubs);
     }
     const nTrees = data.trees.length / 4;
     if (nTrees) {
@@ -304,7 +337,8 @@ export class TileManager {
       const mtx = new THREE.Matrix4(), q = new THREE.Quaternion(), one = new THREE.Vector3(1, 1, 1), p = new THREE.Vector3();
       const up = new THREE.Vector3(0, 1, 0);
       this.propGeos.forEach((geo, type) => {
-        if (!counts[type]) return;
+        // Gabarit du kit CC0 disponible (banc…) : il remplace la version procédurale.
+        if (!counts[type] || (data.lod === 'near' && this.kit?.has(type))) return;
         // Voitures : un gabarit par véhicule (citadine, berline, SUV), tiré par position.
         const variants = type === CAR_TYPE ? this.carGeos.length : 1;
         const variantOf = (o: number) => type === CAR_TYPE
@@ -315,14 +349,19 @@ export class TileManager {
           if (!cnt) continue;
           const vgeo = type === CAR_TYPE ? this.carGeos[v] : geo;
           const inst = new THREE.InstancedMesh(vgeo, type === CAR_TYPE ? this.carMat : this.propMats, cnt);
+          // Voitures garées : positions gardées pour les remplacer de près par des modèles détaillés (ParkedCars).
+          const cars = type === CAR_TYPE ? new Float32Array(cnt * 4) : null;
           let n = 0;
           for (let k = 0; k < nProps; k++) {
             const o = k * 5;
             if (data.props[o + 4] !== type || variantOf(o) !== v) continue;
             q.setFromAxisAngle(up, data.props[o + 3]);
             p.set(data.props[o], data.props[o + 1], data.props[o + 2]);
+            cars?.set([data.props[o], data.props[o + 1], data.props[o + 2], data.props[o + 3]], n * 4);
             inst.setMatrixAt(n++, mtx.compose(p, q, one));
           }
+          if (cars) inst.userData.cars = cars;
+          inst.userData.propType = type;
           inst.castShadow = type !== 1;
           inst.receiveShadow = true;
           inst.computeBoundingSphere();
@@ -348,10 +387,9 @@ export class TileManager {
   /** Passage near → far sans recharger : on retire collisions, routes et rails. */
   private dropNearDetail(t: Tile) {
     if (t.collider) { this.world.removeCollider(t.collider, false); t.collider = null; }
-    for (const name of ['roads']) {
-      const m = t.group.getObjectByName(name) as THREE.Mesh | undefined;
-      if (m) { m.geometry.dispose(); t.group.remove(m); }
-    }
+    for (const o of t.group.children.filter((c) => c.name === 'roads' || c.name === 'barriers')) { (o as THREE.Mesh).geometry.dispose(); t.group.remove(o); }
+    for (const o of t.group.children.filter((c) => c.name === 'blooms')) { (o as THREE.InstancedMesh).dispose(); t.group.remove(o); }
+    delete t.group.userData.shrubs;
     // Mobilier (géométries partagées : on ne libère que les instances).
     for (const o of t.group.children.filter((c) => c.name === 'props')) { (o as THREE.InstancedMesh).dispose(); t.group.remove(o); }
     t.group.userData.kit = false;
@@ -362,10 +400,12 @@ export class TileManager {
     this.tiles.delete(t.key);
     this.root.remove(t.group);
     t.group.traverse((o) => {
-      if ((o as THREE.Mesh).isMesh && !(o as THREE.InstancedMesh).isInstancedMesh) (o as THREE.Mesh).geometry.dispose();
+      // Géométries partagées (monuments clonés) : jamais libérées avec la tuile.
+      if ((o as THREE.Mesh).isMesh && !(o as THREE.InstancedMesh).isInstancedMesh && !o.userData.shared) (o as THREE.Mesh).geometry.dispose();
       if ((o as THREE.InstancedMesh).isInstancedMesh) (o as THREE.InstancedMesh).dispose();
     });
     (t.terrainMat.userData.mask as THREE.Texture | undefined)?.dispose();
+    (t.terrainMat.userData.grass as THREE.Texture | undefined)?.dispose();
     t.terrainMat.dispose();
     t.texture?.dispose();
     (t.data.ortho as ImageBitmap | null)?.close?.();

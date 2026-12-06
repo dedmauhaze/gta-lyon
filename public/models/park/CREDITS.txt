@@ -1,0 +1,6 @@
+Modèles du parc de la Tête d'Or (Sketchfab), licence vérifiée via l'API au téléchargement :
+- centauresse.glb : « Centauresse et Faune » par B.CHAMPIER (champier_bastien), CC Attribution, https://sketchfab.com/3d-models/centauresse-et-faune-3c26331afd9d405696a9b5643b3d0374
+- depart.glb : « Le Départ » par Migo's Workshop (Migosworkshop), CC Attribution, https://sketchfab.com/3d-models/le-depart-9770556c2e894eebb2564cb3b8a43a83
+- guerre.glb : « La Guerre » par Migo's Workshop (Migosworkshop), CC Attribution, https://sketchfab.com/3d-models/la-guerre-d6ad9b864dd54732b632befc1951f307
+- secret.glb : « Le Secret » par Migo's Workshop (Migosworkshop), CC Attribution, https://sketchfab.com/3d-models/le-secret-14383c16a5db4466b1662f6e35c02b31
+- paixjustice.glb : « Paix & Justice » par B.CHAMPIER (champier_bastien), CC Attribution, https://sketchfab.com/3d-models/paix-justice-b8b0b0f37462434c9e2c77e3d2e185cb

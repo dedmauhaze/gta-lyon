@@ -1,0 +1,3 @@
+Végétation du parc : modèles Poly Haven (https://polyhaven.com), licence CC0 (domaine public).
+shrub_02, shrub_03, shrub_04, fern_02, shrub_sorrel_01, weed_plant_02 — téléchargés en glTF 1k,
+simplifiés et textures réduites à 512 px par .github/workflows/vegetation.yml.
