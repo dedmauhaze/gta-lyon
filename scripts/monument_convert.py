@@ -1,14 +1,15 @@
 """Conversion d'un scan Sketchfab (glTF) en monument allégé.
 
-Usage : python scripts/monument_convert.py <dossier glTF> <sortie.glb> <hauteur m> [rotation °]
+Usage : python scripts/monument_convert.py <dossier glTF> <sortie.glb> <hauteur m> <rotation °> <coupe>
+<coupe> : fraction de la hauteur d'origine retirée en bas (socle du scan), 0 = rien.
 Sortie (repère glTF, mètres) : base posée à y = 0, centrée en x/z, hauteur totale = <hauteur>.
 Un seul maillage (≤ MAX_TRIS triangles), textures ≤ 1024 px (JPEG).
 """
 import bpy, math, os, sys
 from mathutils import Vector, Matrix
 
-src, dst = sys.argv[-4], sys.argv[-3]
-height, rot = float(sys.argv[-2]), float(sys.argv[-1])
+src, dst = sys.argv[-5], sys.argv[-4]
+height, rot, cut = float(sys.argv[-3]), float(sys.argv[-2]), float(sys.argv[-1])
 MAX_TRIS = 60000
 
 bpy.ops.wm.read_factory_settings(use_empty=True)
@@ -47,6 +48,14 @@ obj = bpy.context.view_layer.objects.active
 obj.name = 'Monument'
 obj.data.transform(Matrix.Rotation(math.radians(rot), 4, 'Z'))
 lo, hi = bbox([obj])
+if cut > 0:
+    import bmesh
+    zc = lo.z + cut * (hi.z - lo.z)
+    bm = bmesh.new(); bm.from_mesh(obj.data)
+    bmesh.ops.delete(bm, geom=[f for f in bm.faces if max(v.co.z for v in f.verts) < zc], context='FACES')
+    bmesh.ops.delete(bm, geom=[v for v in bm.verts if not v.link_faces], context='VERTS')
+    bm.to_mesh(obj.data); bm.free()
+    lo, hi = bbox([obj])
 s = height / (hi.z - lo.z)
 c = Vector(((lo.x + hi.x) / 2, (lo.y + hi.y) / 2, lo.z))
 obj.data.transform(Matrix.Scale(s, 4) @ Matrix.Translation(-c))

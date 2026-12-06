@@ -155,8 +155,11 @@ def fetch(raw, listfile, dst='public/models/monuments'):
         if not line: continue
         uid, height, rot, name, where = line[0], float(line[1]), float(line[2]), line[3], line[4]
         heading = float(line[5]) if len(line) > 5 else 0.0
+        cut = 0.0
+        if name.startswith('part-') and len(line) > 5: cut, heading = heading, 0.0  # pièce : 6e colonne = fraction basse retirée (socle)
         title = ' '.join(line[6:])
         if where in osm: lat, lon, title = osm[where]['lat'], osm[where]['lon'], title or osm[where]['name']
+        elif where == '-': lat = lon = None  # pièce d'assemblage (src/world/landmarks.ts), pas posée seule
         else: lat, lon = map(float, where.split(','))
         try:
             m = json.loads(get(f'{API}/models/{uid}'))
@@ -169,7 +172,7 @@ def fetch(raw, listfile, dst='public/models/monuments'):
                 zipfile.ZipFile(io.BytesIO(get(d['gltf']['url']))).extractall(os.path.join(raw, uid))
                 print(f'::group::{name} — {m["name"]}')
                 r = subprocess.run([sys.executable, os.path.join(os.path.dirname(__file__), 'monument_convert.py'),
-                                    os.path.join(raw, uid), os.path.join(dst, name + '.glb'), str(height), str(rot)])
+                                    os.path.join(raw, uid), os.path.join(dst, name + '.glb'), str(height), str(rot), str(cut)])
                 print('::endgroup::')
                 if r.returncode: raise RuntimeError('conversion')
             meta[name + '.glb'] = {'file': name + '.glb', 'uid': uid, 'name': m['name'],
