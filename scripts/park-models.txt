@@ -1,2 +1,5 @@
 # Modèles du parc de la Tête d'Or (Sketchfab, CC BY / CC0 uniquement) : UID nom ratio_de_simplification
 3c26331afd9d405696a9b5643b3d0374 centauresse 0.06
+9770556c2e894eebb2564cb3b8a43a83 depart 0.1
+d6ad9b864dd54732b632befc1951f307 guerre 0.1
+14383c16a5db4466b1662f6e35c02b31 secret 0.1
