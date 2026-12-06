@@ -1,10 +1,10 @@
 /**
  * Son du véhicule à partir d'enregistrements réels sous licence libre (voir public/audio/CREDITS.md).
  *
- * Moteur : deux jeux de boucles enregistrées et accordées (scripts/audio/engine.py), « en charge »
+ * Moteur : deux jeux de boucles recomposées à partir de coups de gaz enregistrés (scripts/audio/sweep.py), « en charge »
  * (accélération) et « hors charge » (lâcher de pédale, frein moteur), chacun à plusieurs régimes.
  * On fond les deux boucles qui encadrent le régime, et les deux jeux selon la charge ; coupure brève
- * de charge aux passages de rapports. Ambiance de ville enregistrée.
+ * de charge aux passages de rapports, rupteur. Ambiance de ville et roulement enregistrés.
  * Chocs : enregistrements de coups sur du métal et de verre brisé, joués plus graves pour l'échelle
  * d'une caisse, sur un impact sourd synthétisé. Vent et roulement (pavés) enregistrés si le manifeste
  * les fournit. Le crissement des pneus reste synthétisé (aucun enregistrement libre trouvé sur Commons).
@@ -297,7 +297,7 @@ export class EngineAudio {
     this.rumble?.gain.gain.setTargetAtTime(Math.min(1, sp / 25) * (this.roll ? 0.25 : 0.5), t, 0.2);
     this.rumble?.band.frequency.setTargetAtTime(90 + v * 140, t, 0.3);
     if (this.roll) {
-      this.roll.gain.gain.setTargetAtTime(Math.min(1, sp / 20) * 0.35, t, 0.2);
+      this.roll.gain.gain.setTargetAtTime(Math.min(1, sp / 22) ** 1.5 * 0.3, t, 0.2);
       this.roll.src.playbackRate.setTargetAtTime(0.7 + v * 0.6, t, 0.3);
     }
     if (this.tyres) {

@@ -75,8 +75,9 @@ sont servies en priorité par le site.
 - Bibliothèques : Three.js (MIT), Rapier (Apache-2.0).
 - Aucun asset propriétaire : véhicule, arbres et matériaux du rendu procédural sont générés procéduralement.
 - Sons : enregistrements libres de Wikimedia Commons, détail et licences dans `public/audio/CREDITS.md`.
-  Les boucles moteur (en charge / hors charge, plusieurs régimes) sont produites par
-  `python3 scripts/audio/engine.py <enregistrement Seat Ibiza>` à partir du fichier Commons crédité.
+  Les boucles moteur (en charge / hors charge, 14 régimes) sont produites par
+  `python3 scripts/audio/sweep.py <enregistrement Hyundai i30>` et le roulement par
+  `python3 scripts/audio/roll.py <Car on cobblestone.ogg>`, à partir des fichiers Commons crédités.
   L'ambiance de ville vient de `scripts/audio/sources.json` (workflow « Sons (licences libres) »).
 
 ## Crédits des assets
