@@ -28,7 +28,15 @@ const ROAD_TYPES: Record<string, [number, number]> = {
 /** Requête Overpass pour une emprise lon/lat. */
 export function overpassQuery(s: number, w: number, n: number, e: number): string {
   const bb = `${s.toFixed(6)},${w.toFixed(6)},${n.toFixed(6)},${e.toFixed(6)}`;
-  return `[out:json][timeout:120];(
+  // Ponts : l'ouvrage entier et les voies qui s'y raccordent, même hors emprise (calage du tablier sur ses culées).
+  const m = 0.006;
+  const bb2 = `${(s - m).toFixed(6)},${(w - m).toFixed(6)},${(n + m).toFixed(6)},${(e + m).toFixed(6)}`;
+  return `[out:json][timeout:120];
+way["highway"]["bridge"]["bridge"!="no"](${bb2})->.br;
+node(w.br)->.bn;
+(
+.br;
+way(bn.bn)["highway"];
 way["highway"](${bb});
 way["building"](${bb});
 way["natural"="water"](${bb});
@@ -147,6 +155,87 @@ function reversePts(p: number[]): number[] {
 
 const round = (a: number[]) => a.map((v) => Math.round(v * 10) / 10);
 
+const isBridge = (t: Record<string, string>) => !!t.bridge && t.bridge !== 'no';
+
+/**
+ * Culées des ponts. Les voies de pont reliées entre elles forment un ouvrage ; ses culées sont les extrémités
+ * raccordées à une voie au sol (ou sans suite). Pour chaque voie de pont : distances (le long de l'ouvrage)
+ * de ses deux extrémités aux culées les plus proches.
+ */
+function bridgeAbutments(json: OverpassJson): Map<number, { a: number[]; l: number }> {
+  const out = new Map<number, { a: number[]; l: number }>();
+  const key = (p: { lat: number; lon: number }) => `${p.lat},${p.lon}`;
+  const ground = new Set<string>();
+  const ways: { id: number; g: { lat: number; lon: number }[]; pts: number[] }[] = [];
+  for (const el of json.elements) {
+    if (el.type !== 'way' || !el.geometry || el.geometry.length < 2) continue;
+    const t = el.tags ?? {};
+    if (!ROAD_TYPES[t.highway]) continue;
+    if (isBridge(t)) ways.push({ id: el.id, g: el.geometry, pts: toLocal(el.geometry) });
+    else for (const p of el.geometry) ground.add(key(p));
+  }
+  if (!ways.length) return out;
+  // Graphe des sommets des voies de pont.
+  const idx = new Map<string, number>();
+  const xy: number[] = [];
+  const adj: [number, number][][] = [];
+  const node = (p: { lat: number; lon: number }, x: number, z: number) => {
+    const k = key(p);
+    let i = idx.get(k);
+    if (i === undefined) { i = adj.length; idx.set(k, i); adj.push([]); xy.push(x, z); }
+    return i;
+  };
+  const ends: [number, number][] = [];
+  for (const w of ways) {
+    let prev = -1;
+    for (let q = 0; q < w.g.length; q++) {
+      const i = node(w.g[q], w.pts[q * 2], w.pts[q * 2 + 1]);
+      if (prev >= 0 && prev !== i) {
+        const d = Math.hypot(xy[i * 2] - xy[prev * 2], xy[i * 2 + 1] - xy[prev * 2 + 1]);
+        adj[i].push([prev, d]); adj[prev].push([i, d]);
+      }
+      prev = i;
+    }
+    ends.push([idx.get(key(w.g[0]))!, idx.get(key(w.g[w.g.length - 1]))!]);
+  }
+  const abut = new Set<number>();
+  ends.forEach(([a, b], wi) => {
+    for (const [i, p] of [[a, ways[wi].g[0]], [b, ways[wi].g[ways[wi].g.length - 1]]] as const) {
+      if (ground.has(key(p)) || adj[i].length <= 1) abut.add(i);
+    }
+  });
+  // Distances le long de l'ouvrage depuis chaque culée (Dijkstra ; graphes de quelques centaines de sommets).
+  const dist = new Map<number, Float64Array>();
+  for (const s of abut) {
+    const d = new Float64Array(adj.length).fill(Infinity);
+    d[s] = 0;
+    const heap: [number, number][] = [[0, s]];
+    while (heap.length) {
+      let bi = 0;
+      for (let q = 1; q < heap.length; q++) if (heap[q][0] < heap[bi][0]) bi = q;
+      const [du, u] = heap[bi];
+      heap[bi] = heap[heap.length - 1]; heap.pop();
+      if (du > d[u]) continue;
+      for (const [v, w] of adj[u]) if (du + w < d[v]) { d[v] = du + w; heap.push([d[v], v]); }
+    }
+    dist.set(s, d);
+  }
+  ways.forEach((w, wi) => {
+    const [i0, i1] = ends[wi];
+    let l = 0;
+    for (let k = 2; k < w.pts.length; k += 2) l += Math.hypot(w.pts[k] - w.pts[k - 2], w.pts[k + 1] - w.pts[k - 1]);
+    const near: [number, number, number][] = [];
+    for (const [s, d] of dist) if (Number.isFinite(d[i0]) || Number.isFinite(d[i1])) near.push([s, d[i0], d[i1]]);
+    near.sort((p, q) => Math.min(p[1], p[2]) - Math.min(q[1], q[2]));
+    const a: number[] = [];
+    for (const [s, d0, d1] of near.slice(0, 4)) {
+      a.push(xy[s * 2], xy[s * 2 + 1], Number.isFinite(d0) ? d0 : d1 + l, Number.isFinite(d1) ? d1 : d0 + l);
+    }
+    if (a.length) out.set(w.id, { a: round(a), l: Math.round(l * 10) / 10 });
+  });
+  return out;
+}
+
 /**
  * Convertit une réponse Overpass en données de tuile.
  * Les bâtiments sont attribués à la tuile qui contient leur centroïde ;
@@ -169,6 +258,7 @@ export function processOsm(json: OverpassJson, i: number, j: number, b: TileBoun
   const seenBuildings = new Set<number>();
   const barriers: BarrierData[] = [];
   const gates: number[] = [];
+  const abutments = bridgeAbutments(json);
 
   for (const el of json.elements) {
     const tags = el.tags ?? {};
@@ -206,9 +296,11 @@ export function processOsm(json: OverpassJson, i: number, j: number, b: TileBoun
         if (!r) continue;
         for (const piece of clipPolyline(pts, b)) {
           const road: RoadData = { pts: round(piece), w: Math.round(r.w * 10) / 10, c: r.c };
-          if (tags.bridge && tags.bridge !== 'no') {
+          if (isBridge(tags)) {
             road.b = 1;
             road.e = round([pts[0], pts[1], pts[pts.length - 2], pts[pts.length - 1]]) as [number, number, number, number];
+            const ab = abutments.get(el.id);
+            if (ab) { road.a = ab.a; road.l = ab.l; }
           }
           if (tags.oneway === 'yes') road.o = 1;
           roads.push(road);

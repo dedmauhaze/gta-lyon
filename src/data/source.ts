@@ -55,7 +55,7 @@ function chunkData(ci: number, cj: number): Promise<OverpassJson> {
     const b0 = tileBounds(ci * CHUNK, cj * CHUNK);
     const b: TileBounds = { minX: b0.minX, minZ: b0.minZ, maxX: b0.minX + (b0.maxX - b0.minX) * CHUNK, maxZ: b0.minZ + (b0.maxZ - b0.minZ) * CHUNK };
     const ll = boundsToLonLat(b, 20);
-    p = cached(`chunk_${key}`, () => overpass(overpassQuery(ll.south, ll.west, ll.north, ll.east)));
+    p = cached(`chunk2_${key}`, () => overpass(overpassQuery(ll.south, ll.west, ll.north, ll.east)));
     p.catch(() => chunkRequests.delete(key));
     chunkRequests.set(key, p);
   }

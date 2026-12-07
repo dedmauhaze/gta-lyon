@@ -12,6 +12,15 @@ export interface RoadData {
   o?: 1;
   /** Ponts : extrémités de la voie complète (avant découpe) pour caler le tablier. */
   e?: [number, number, number, number];
+  /**
+   * Ponts : culées de l'ouvrage complet (points où il rejoint le sol), par groupes de 4 :
+   * [x, z, distance au début de la voie, distance à la fin de la voie] le long de l'ouvrage.
+   * Le tablier interpole leur altitude : une voie de pont découpée au milieu du fleuve ou d'un échangeur
+   * ne retombe plus au niveau de l'eau ou de la route qu'elle enjambe.
+   */
+  a?: number[];
+  /** Ponts : longueur de la voie complète (m). */
+  l?: number;
 }
 
 export interface BuildingData {
