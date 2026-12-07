@@ -1045,8 +1045,18 @@ export function buildRoads(
           const [mx, mz] = P(k - 1, out + 0.6), [m2x, m2z] = P(k, out + 0.6);
           const ox = (mx + m2x) / 2, oz = (mz + m2z) / 2, cy = (ya + yb) / 2;
           const [ix, iz] = P(k - 1, out - PW / 2), [i2x, i2z] = P(k, out - PW / 2);
-          const elevated = inWater(ox, oz) || cy - ASPHALT_Y - sampleHeight(g, ox, oz) > 1.2;
-          if (!elevated || onOtherDeck(ri, (ix + i2x) / 2, (iz + i2z) / 2, cy - ASPHALT_Y)) continue;
+          if (onOtherDeck(ri, (ix + i2x) / 2, (iz + i2z) / 2, cy - ASPHALT_Y)) continue;
+          // Fourche étroite entre deux voies du même ouvrage : ni parapet ni flanc (sinon double muret en pointe).
+          const [fx, fz] = P(k - 1, out + 3), [f2x, f2z] = P(k, out + 3);
+          if (onOtherDeck(ri, (fx + f2x) / 2, (fz + f2z) / 2, cy - ASPHALT_Y)) continue;
+          const gy0 = sampleHeight(g, mx, mz), gy1 = sampleHeight(g, m2x, m2z);
+          if (!inWater(ox, oz) && cy - ASPHALT_Y - (gy0 + gy1) / 2 < 2) {
+            // Abords en remblai : bordure de pierre jusqu'au sol, sans parapet.
+            const [ax, az] = P(k - 1, out), [bx, bz] = P(k, out);
+            const f = [[ax, Math.min(ya - 0.3, gy0 - 0.3), az], [bx, Math.min(yb - 0.3, gy1 - 0.3), bz], [bx, yb, bz], [ax, ya, az]];
+            addFace(geo, side > 0 ? f : [f[1], f[0], f[3], f[2]], stone, sideInfo);
+            continue;
+          }
           face(out, ya - DECK, yb - DECK, ya + PH, yb + PH, true); // flanc extérieur + parapet
           const inner = face(out - PW, ya, yb, ya + PH, yb + PH, false);
           collider?.quad(inner[0] as never, inner[1] as never, inner[2] as never, inner[3] as never);
@@ -1054,6 +1064,27 @@ export function buildRoads(
           const [ax, az] = P(k - 1, out), [bx, bz] = P(k, out), [cx, cz] = P(k, out - PW), [dx, dz] = P(k - 1, out - PW);
           const top = [[ax, ya + PH, az], [bx, yb + PH, bz], [cx, yb + PH, cz], [dx, ya + PH, dz]];
           addFace(geo, side > 0 ? top : [top[3], top[2], top[1], top[0]], stone, sideInfo);
+        }
+      }
+      // Piliers sous les tabliers surélevés hors de l'eau (passages au-dessus des quais et des rues), jamais sur
+      // une chaussée.
+      {
+        const PIL = 0.6;
+        for (let k = 1; k < n - 1; k++) {
+          if (Math.floor(dist[k] / 22) === Math.floor(dist[k - 1] / 22)) continue;
+          const top = prof[k] + ASPHALT_Y - DECK;
+          for (const off of [road.w / 2 - 1.2, -(road.w / 2 - 1.2)]) {
+            const cx = pts[k * 2] + nrm[k * 2] * off, cz = pts[k * 2 + 1] + nrm[k * 2 + 1] * off;
+            const gy = sampleHeight(g, cx, cz);
+            if (inWater(cx, cz) || top - gy < 2.5 || otherCarriageway(cx, cz, 0.8, ri)) continue;
+            const c4 = [[-PIL, -PIL], [PIL, -PIL], [PIL, PIL], [-PIL, PIL]];
+            for (let e = 0; e < 4; e++) {
+              const [ax, az] = c4[e], [bx, bz] = c4[(e + 1) % 4];
+              const f = [[cx + ax, gy - 0.5, cz + az], [cx + bx, gy - 0.5, cz + bz], [cx + bx, top, cz + bz], [cx + ax, top, cz + az]];
+              faceToward(geo, f, (ax + bx) / 2, (az + bz) / 2, stone, sideInfo);
+              collider?.quad(f[0] as never, f[1] as never, f[2] as never, f[3] as never);
+            }
+          }
         }
       }
       // Piles en pierre avec avant-becs, à intervalles réguliers sur toute la longueur de l'ouvrage (calés sur

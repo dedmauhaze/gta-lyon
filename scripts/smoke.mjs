@@ -88,6 +88,7 @@ try {
     ['22-pont-guillotiere', 560, 256, 9, 0.22],
     ['24-pont-de-lattre-echangeur', 470, -1645, 30, 0.5],
     ['24b-pont-de-lattre-rue', 445, -1648, 9, 0.2],
+    ['24c-pont-de-lattre-tete', 490, -1655, 10, 0.3],
     ['25-pont-churchill-milieu', 800, -2335, 25, 0.45],
     ['25b-pont-churchill-rampe', 945, -2255, 12, 0.3],
     // Monuments (scans réels).
