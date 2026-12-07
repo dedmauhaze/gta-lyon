@@ -5,16 +5,18 @@ import { ROAD_CLASS } from '../data/types.ts';
 import { TrafficNetwork, type Half, type TileTraffic } from './network.ts';
 import { CarTraffic } from './cars.ts';
 import { Pedestrians } from './peds.ts';
+import { Pets } from './pets.ts';
 import type { Agents } from './agents.ts';
 
 export type TrafficQuality = 'low' | 'medium' | 'high';
-const COUNTS: Record<TrafficQuality, { cars: number; peds: number }> = {
-  low: { cars: 14, peds: 28 },
-  medium: { cars: 24, peds: 50 },
-  high: { cars: 34, peds: 75 },
+const COUNTS: Record<TrafficQuality, { cars: number; peds: number; dogs: number; cats: number }> = {
+  low: { cars: 14, peds: 28, dogs: 1, cats: 1 },
+  medium: { cars: 24, peds: 50, dogs: 3, cats: 2 },
+  high: { cars: 34, peds: 75, dogs: 4, cats: 3 },
 };
 const CAR_RING = [35, 230], CAR_DROP = 270;
 const PED_RING = [18, 120], PED_DROP = 150;
+const CAT_RING = [15, 90], CAT_DROP = 130;
 /** En dessous de cette distance, rien n'apparaît dans le champ de la caméra. */
 const HIDDEN_SPAWN = 90;
 
@@ -31,6 +33,8 @@ export class Traffic {
   readonly group = new THREE.Group();
   readonly cars: CarTraffic;
   readonly peds = new Pedestrians();
+  /** Quelques chiens en laisse et chats errants, peu nombreux. */
+  readonly pets = new Pets();
   net: TrafficNetwork | null = null;
   quality: TrafficQuality = 'medium';
   enabled = true;
@@ -48,7 +52,7 @@ export class Traffic {
   constructor(world: RAPIER.World, R: typeof RAPIER) {
     this.cars = new CarTraffic(world, R, COUNTS.high.cars);
     this.group.name = 'traffic';
-    this.group.add(this.cars.renderer.group, this.peds.group);
+    this.group.add(this.cars.renderer.group, this.peds.group, this.pets.group);
     this.ray = new R.Ray({ x: 0, y: 0, z: 0 }, { x: 0, y: -1, z: 0 });
     const world_ = world, ray = this.ray, flags = R.QueryFilterFlags.ONLY_FIXED;
     this.agents = {
@@ -67,6 +71,7 @@ export class Traffic {
     await Promise.all([
       this.cars.load('/models/npc-car.glb').catch((err) => console.warn('[circulation] voiture détaillée indisponible', err)),
       this.peds.load('/models/peds'),
+      this.pets.load('/models/animals'),
     ]);
   }
 
@@ -86,6 +91,7 @@ export class Traffic {
     }
     const net = new TrafficNetwork(near.map((n) => n.t), prev ?? undefined);
     this.net = net;
+    if (prev) this.pets.rebind(prev, net);
     for (const c of this.cars.cars) if (!this.cars.reattach(net, c)) this.cars.remove(c);
     const pick = (w: number[], ok: (h: Half) => boolean) => {
       const ids: number[] = [], cum: number[] = [];
@@ -129,7 +135,7 @@ export class Traffic {
     this.frustum.setFromProjectionMatrix(this.m);
     this.fill = Math.max(0, this.fill - dt);
     const px = player.x, pz = player.z;
-    const want = this.enabled ? COUNTS[this.quality] : { cars: 0, peds: 0 };
+    const want = this.enabled ? COUNTS[this.quality] : { cars: 0, peds: 0, dogs: 0, cats: 0 };
 
     // Apparitions (quelques essais par image).
     const burst = this.fill > 0 ? 40 : 1;
@@ -157,6 +163,30 @@ export class Traffic {
       }
     }
 
+    // Animaux : un chien rejoint un passant hors champ ; un chat près des façades.
+    if (this.pets.ready('dog') && this.pets.dogs < want.dogs) {
+      for (let tries = 0; tries < 4; tries++) {
+        const p = this.peds.peds[Math.floor(Math.random() * this.peds.peds.length)];
+        if (!p || p.dead || p.pet || p.h < 0 || p.wps.length) continue;
+        const d = Math.hypot(p.x - px, p.z - pz);
+        if (d < PED_RING[0] || d > PED_RING[1] - 10 || !this.hidden(p.x, p.y, p.z, px, pz)) continue;
+        this.pets.spawnDog(p);
+        break;
+      }
+    }
+    if (this.pets.ready('cat') && this.pets.cats < want.cats) {
+      for (let tries = 0; tries < 4; tries++) {
+        const h = this.sample(this.pedPick);
+        if (!h) break;
+        const t = Math.random() * h.len;
+        const x = net.xs[h.a] + h.ux * t, z = net.zs[h.a] + h.uz * t;
+        const d = Math.hypot(x - px, z - pz);
+        if (d < CAT_RING[0] || d > CAT_RING[1] || !this.hidden(x, h.ya, z, px, pz)) continue;
+        this.pets.spawnCat(net, h.id, t, Math.random() < 0.5 ? 1 : -1);
+        break;
+      }
+    }
+
     this.cars.update(dt, net, this.agents);
     this.peds.update(dt, net, this.cars.cars, this.agents, camera.position.x, camera.position.z);
 
@@ -177,11 +207,18 @@ export class Traffic {
       if (pedExcess > 0 && !this.frustum.containsPoint(this.v.set(p.x, p.y + 1, p.z))) { pedExcess--; return true; }
       return false;
     });
+    this.pets.update(dt, net, this.agents, camera.position.x, camera.position.z);
+    let dogExcess = this.pets.dogs - want.dogs, catExcess = this.pets.cats - want.cats;
+    this.pets.sweep((a) => {
+      if (a.dog) return dogExcess-- > 0 && !this.frustum.containsPoint(this.v.set(a.x, 1, a.z));
+      const d = Math.hypot(a.x - px, a.z - pz);
+      return d > CAT_DROP || (catExcess-- > 0 && !this.frustum.containsPoint(this.v.set(a.x, 1, a.z)));
+    });
     this.cars.render(camera.position.x, camera.position.z);
   }
 
   /** Premières secondes : remplissage immédiat, y compris dans le champ (la ville n'est pas vide au départ). */
   populate() { this.fill = 1.5; }
 
-  stats() { return { cars: this.cars.cars.length, peds: this.peds.peds.length }; }
+  stats() { return { cars: this.cars.cars.length, peds: this.peds.peds.length, dogs: this.pets.dogs, cats: this.pets.cats }; }
 }

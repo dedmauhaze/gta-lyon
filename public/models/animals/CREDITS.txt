@@ -1,5 +1,4 @@
 Animaux de compagnie (Sketchfab), licence vérifiée via l'API au téléchargement :
 - labrador.glb : « Labrador dog no description (serioulsy) » par Dream Dixie Works (I-I-love-my-dog-Dixie), CC Attribution, https://sketchfab.com/3d-models/labrador-dog-no-description-serioulsy-42c8f95d9a83481f93e84d706ca03729
 - pitbull.glb : « PitBull » par Joseph AYYAD (Joseph.AD), CC Attribution, https://sketchfab.com/3d-models/pitbull-2be37d5b9f754ed4bcc2d8f41b23a1d7
-- chat_smoking.glb : « Tuxedo Cat Animated 2.0 » par DreamNoms (DreamNoms), CC Attribution, https://sketchfab.com/3d-models/tuxedo-cat-animated-20-783fcb78b55b4394a212c2b6392e1113
 - chat_roux.glb : « Somali Cat Animated ver 1.2 » par DreamNoms (DreamNoms), CC Attribution, https://sketchfab.com/3d-models/somali-cat-animated-ver-12-e185c3fd92b64c32b4515a32b29252fc
