@@ -86,10 +86,18 @@ try {
     ['20-pont-bonaparte', -404, -67, 9, 0.22],
     ['21-pont-lafayette', 459, -656, 9, 0.22],
     ['22-pont-guillotiere', 560, 256, 9, 0.22],
+    ['24-pont-de-lattre-echangeur', 470, -1645, 30, 0.5],
+    ['24b-pont-de-lattre-rue', 445, -1648, 9, 0.2],
+    ['24c-pont-de-lattre-tete', 490, -1655, 10, 0.3],
+    ['25-pont-churchill-milieu', 800, -2335, 25, 0.45],
+    ['25b-pont-churchill-rampe', 945, -2255, 12, 0.3],
     // Monuments (scans réels).
     ['23-fontaine-jacobins', 119, -301, 12, 0.3],
   ];
+  // SMOKE_ONLY=regex : ne capturer que certains points de vue (vérification ciblée).
+  const only = process.env.SMOKE_ONLY ? new RegExp(process.env.SMOKE_ONLY) : null;
   for (const [name, x, z, dist, pitch] of views) {
+    if (only && !only.test(name)) continue;
     await page.evaluate(([x, z, dist, pitch]) => {
       const g = window.__game;
       g.car.place(x, 400, z, 0);

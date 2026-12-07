@@ -12,6 +12,10 @@ on:
       - scripts/fetch-textures.sh
       - .github/workflows/photomesh.yml
   workflow_dispatch:
+    inputs:
+      only:
+        description: Points de vue à capturer (regex sur le nom, vide = tous)
+        default: ''
 
 permissions:
   contents: write
@@ -62,7 +66,7 @@ jobs:
         run: |
           npx vite preview --port 4173 &
           sleep 3
-          SHOTS_IN_LOG=1 node scripts/smoke.mjs http://localhost:4173/
+          SHOTS_IN_LOG=1 SMOKE_ONLY="${{ inputs.only }}" node scripts/smoke.mjs http://localhost:4173/
       - uses: actions/upload-artifact@v4
         if: always()
         with:

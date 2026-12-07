@@ -122,8 +122,11 @@ async function build(i: number, j: number, lod: 'near' | 'far'): Promise<BuiltTi
     const bridgeEnds: BridgeEnds = {};
     await Promise.all(data.roads.map(async (r, idx) => {
       if (!r.b || !r.e) return;
-      const [a, c] = await Promise.all([fetchPointHeight(r.e[0], r.e[1]), fetchPointHeight(r.e[2], r.e[3])]);
-      bridgeEnds[idx] = [a, c];
+      // Culées de l'ouvrage (à défaut, les deux extrémités de la voie : ancien format de tuile).
+      const l = r.l ?? Math.hypot(r.e[2] - r.e[0], r.e[3] - r.e[1]);
+      const a = r.a?.length ? r.a : [r.e[0], r.e[1], 0, l, r.e[2], r.e[3], l, 0];
+      const h = await Promise.all(a.filter((_, k) => k % 4 === 0).map((x, q) => fetchPointHeight(x, a[q * 4 + 1])));
+      bridgeEnds[idx] = { a, h, l };
     }));
     const built = buildRoads(data.roads, grid, bridgeEnds, collider, waterTester(water),
       quayed ? { water, vis, size: b.maxX - b.minX } : undefined);

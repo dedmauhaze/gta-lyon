@@ -704,7 +704,29 @@ function densify(pts: number[], maxLen: number): number[] {
 /** Voie du réseau de circulation : axe densifié, altitude de chaussée par sommet. */
 export interface TrafficRoad { pts: Float32Array; ys: Float32Array; w: number; c: number; o: number; b: number }
 
-export interface BridgeEnds { [roadIndex: number]: [number, number] }
+/** Tablier d'une voie de pont : culées [x, z, d début, d fin]…, leur altitude, longueur de la voie complète. */
+export interface BridgeDeck { a: number[]; h: number[]; l: number }
+export interface BridgeEnds { [roadIndex: number]: BridgeDeck }
+
+/**
+ * Altitude du tablier au paramètre t (0 → 1) de la voie : moyenne des culées pondérée par l'inverse de la
+ * distance le long de l'ouvrage (interpolation linéaire entre deux culées), plus un léger bombé au milieu.
+ */
+export function deckHeight(dk: BridgeDeck, t: number): number {
+  let sw = 0, sh = 0, d1 = Infinity, d2 = Infinity;
+  for (let q = 0; q < dk.h.length; q++) {
+    const d = Math.min(dk.a[q * 4 + 2] + t * dk.l, dk.a[q * 4 + 3] + (1 - t) * dk.l);
+    if (d < 0.05) return dk.h[q];
+    sw += 1 / d; sh += dk.h[q] / d;
+    if (d < d1) { d2 = d1; d1 = d; } else if (d < d2) d2 = d;
+  }
+  let y = sh / sw;
+  if (Number.isFinite(d2)) {
+    const span = d1 + d2, f = d1 / span;
+    y += Math.min(0.8, span / 120) * 4 * f * (1 - f);
+  }
+  return y;
+}
 
 const SIDEWALK = 2.4;
 const ASPHALT_Y = 0.16;
@@ -790,8 +812,8 @@ export function buildRoads(
   // (sinon marche ou trou entre le pont et le quai, le relief étant grossier au bord du fleuve).
   const anchors: number[] = [];
   roads.forEach((r, ri) => {
-    const he = bridgeEnds[ri];
-    if (r.b && r.e && he) anchors.push(r.e[0], r.e[1], he[0], r.e[2], r.e[3], he[1]);
+    const dk = bridgeEnds[ri];
+    if (r.b && dk) for (let q = 0; q < dk.h.length; q++) anchors.push(dk.a[q * 4], dk.a[q * 4 + 1], dk.h[q]);
   });
   const BLEND = 18;
   const terrainAt = (x: number, z: number) => {
@@ -819,6 +841,25 @@ export function buildRoads(
     }
   });
 
+  /** Altitude du tablier d'une voie de pont au droit de (x, z), ou null hors pont. */
+  const deckAt = (ri: number, x: number, z: number) => {
+    const r = roads[ri], dk = bridgeEnds[ri];
+    if (!r.b || !r.e || !dk) return null;
+    const [ex0, ez0, ex1, ez1] = r.e;
+    const dx = ex1 - ex0, dz = ez1 - ez0;
+    return deckHeight(dk, Math.min(1, Math.max(0, ((x - ex0) * dx + (z - ez0) * dz) / (dx * dx + dz * dz || 1))));
+  };
+  const walkOf = (r: RoadData) => (r.b && r.c >= ROAD_CLASS.primary && r.c <= ROAD_CLASS.residential ? SIDEWALK : 0);
+  const bridgeIdx = roads.flatMap((r, i) => (r.b && bridgeEnds[i] ? [i] : []));
+  /** Point (x, z, altitude y) sur le tablier d'une autre voie de pont du même niveau (raccord, échangeur). */
+  const onOtherDeck = (ri: number, x: number, z: number, y: number) => bridgeIdx.some((oi) => {
+    if (oi === ri) return false;
+    const o = roads[oi];
+    if (distToPolyline(x, z, o.pts) > o.w / 2 + walkOf(o) - 0.1) return false;
+    const oy = deckAt(oi, x, z);
+    return oy !== null && Math.abs(oy - y) < 1.5;
+  });
+
   // Chaussées des autres voies (hors ponts, à une autre hauteur) : un trottoir ne doit pas déborder dessus.
   const otherCarriageway = carriagewayIndex(roads.map((r) => (r.b ? { ...r, c: 99 } : r)));
 
@@ -827,14 +868,7 @@ export function buildRoads(
     const n = pts.length / 2;
     if (n < 2) return;
     const ends = road.b && road.e ? bridgeEnds[ri] : undefined;
-    const deckY = (x: number, z: number) => {
-      if (!ends || !road.e) return null;
-      const [ex0, ez0, ex1, ez1] = road.e;
-      const dx = ex1 - ex0, dz = ez1 - ez0;
-      const t = Math.min(1, Math.max(0, ((x - ex0) * dx + (z - ez0) * dz) / (dx * dx + dz * dz || 1)));
-      // léger bombé au milieu du pont
-      return ends[0] + (ends[1] - ends[0]) * t + Math.sin(t * Math.PI) * 0.8;
-    };
+    const deckY = (x: number, z: number) => deckAt(ri, x, z);
     const ground = (x: number, z: number) => deckY(x, z) ?? terrainAt(x, z);
     const classLift = (8 - road.c) * 0.004;
     // Réseau de circulation (voitures et piétons) : axe tous les 10 m au plus, altitude de la chaussée.
@@ -898,7 +932,7 @@ export function buildRoads(
         });
       }
     }
-    const bridgeWalk = ends && road.c >= ROAD_CLASS.primary && road.c <= ROAD_CLASS.residential ? SIDEWALK : 0;
+    const bridgeWalk = ends ? walkOf(road) : 0;
 
     const variants: { w: number; y: number; kind: number }[] = [];
     if (road.c === ROAD_CLASS.pedestrian) variants.push({ w: road.w, y: SIDEWALK_Y + 0.01, kind: 2 });
@@ -1006,6 +1040,26 @@ export function buildRoads(
             addFace(geo, [[dx, ya - DECK, dz], [cx, yb - DECK, cz], [bx, yb - DECK, bz], [ax, ya - DECK, az]], stone, sideInfo);
           }
           if (shared[side] !== undefined) continue;
+          // Pas de flanc ni de parapet là où le tablier touche le sol (rampes, abords) ni là où il se raccorde
+          // au tablier d'une autre voie du même ouvrage (bifurcations d'échangeur) : sinon murets en travers.
+          const [mx, mz] = P(k - 1, out + 0.6), [m2x, m2z] = P(k, out + 0.6);
+          const ox = (mx + m2x) / 2, oz = (mz + m2z) / 2, cy = (ya + yb) / 2;
+          const [ix, iz] = P(k - 1, out - PW / 2), [i2x, i2z] = P(k, out - PW / 2);
+          if (onOtherDeck(ri, (ix + i2x) / 2, (iz + i2z) / 2, cy - ASPHALT_Y)) continue;
+          // Fourche étroite entre deux voies du même ouvrage : ni parapet ni flanc (sinon double muret en pointe).
+          const [fx, fz] = P(k - 1, out + 3), [f2x, f2z] = P(k, out + 3);
+          if (onOtherDeck(ri, (fx + f2x) / 2, (fz + f2z) / 2, cy - ASPHALT_Y)) continue;
+          // Carrefour en tête de pont : une rue au sol au même niveau traverse le bord du tablier.
+          const onStreet = (x: number, z: number) => otherCarriageway(x, z, 0.3, ri) && Math.abs(terrainAt(x, z) - (cy - ASPHALT_Y)) < 1.2;
+          if (onStreet((ix + i2x) / 2, (iz + i2z) / 2) || onStreet(ox, oz)) continue;
+          const gy0 = sampleHeight(g, mx, mz), gy1 = sampleHeight(g, m2x, m2z);
+          if (!inWater(ox, oz) && cy - ASPHALT_Y - (gy0 + gy1) / 2 < 2) {
+            // Abords en remblai : bordure de pierre jusqu'au sol, sans parapet.
+            const [ax, az] = P(k - 1, out), [bx, bz] = P(k, out);
+            const f = [[ax, Math.min(ya - 0.3, gy0 - 0.3), az], [bx, Math.min(yb - 0.3, gy1 - 0.3), bz], [bx, yb, bz], [ax, ya, az]];
+            addFace(geo, side > 0 ? f : [f[1], f[0], f[3], f[2]], stone, sideInfo);
+            continue;
+          }
           face(out, ya - DECK, yb - DECK, ya + PH, yb + PH, true); // flanc extérieur + parapet
           const inner = face(out - PW, ya, yb, ya + PH, yb + PH, false);
           collider?.quad(inner[0] as never, inner[1] as never, inner[2] as never, inner[3] as never);
@@ -1013,6 +1067,27 @@ export function buildRoads(
           const [ax, az] = P(k - 1, out), [bx, bz] = P(k, out), [cx, cz] = P(k, out - PW), [dx, dz] = P(k - 1, out - PW);
           const top = [[ax, ya + PH, az], [bx, yb + PH, bz], [cx, yb + PH, cz], [dx, ya + PH, dz]];
           addFace(geo, side > 0 ? top : [top[3], top[2], top[1], top[0]], stone, sideInfo);
+        }
+      }
+      // Piliers sous les tabliers surélevés hors de l'eau (passages au-dessus des quais et des rues), jamais sur
+      // une chaussée.
+      {
+        const PIL = 0.6;
+        for (let k = 1; k < n - 1; k++) {
+          if (Math.floor(dist[k] / 22) === Math.floor(dist[k - 1] / 22)) continue;
+          const top = prof[k] + ASPHALT_Y - DECK;
+          for (const off of [road.w / 2 - 1.2, -(road.w / 2 - 1.2)]) {
+            const cx = pts[k * 2] + nrm[k * 2] * off, cz = pts[k * 2 + 1] + nrm[k * 2 + 1] * off;
+            const gy = sampleHeight(g, cx, cz);
+            if (inWater(cx, cz) || top - gy < 2.5 || otherCarriageway(cx, cz, 0.8, ri)) continue;
+            const c4 = [[-PIL, -PIL], [PIL, -PIL], [PIL, PIL], [-PIL, PIL]];
+            for (let e = 0; e < 4; e++) {
+              const [ax, az] = c4[e], [bx, bz] = c4[(e + 1) % 4];
+              const f = [[cx + ax, gy - 0.5, cz + az], [cx + bx, gy - 0.5, cz + bz], [cx + bx, top, cz + bz], [cx + ax, top, cz + az]];
+              faceToward(geo, f, (ax + bx) / 2, (az + bz) / 2, stone, sideInfo);
+              collider?.quad(f[0] as never, f[1] as never, f[2] as never, f[3] as never);
+            }
+          }
         }
       }
       // Piles en pierre avec avant-becs, à intervalles réguliers sur toute la longueur de l'ouvrage (calés sur
