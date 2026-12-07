@@ -40,6 +40,7 @@ export interface AudioState {
   gear?: number; // rapport engagé
   velocity?: Vec3; // m/s, monde : sert à détecter les chocs
   position?: Vec3; // pour ignorer les téléportations (R)
+  volume?: number; // 0..1, atténuation (joueur à pied, loin de la voiture)
 }
 
 /** Jeu de boucles moteur : fondu à puissance constante entre les deux régimes voisins. */
@@ -250,7 +251,7 @@ export class EngineAudio {
     const t = ctx.currentTime;
     const dt = t - this.lastT;
     this.lastT = t;
-    this.master.gain.setTargetAtTime(this.muted ? 0 : MASTER, t, 0.15);
+    this.master.gain.setTargetAtTime(this.muted ? 0 : MASTER * (s.volume ?? 1), t, 0.15);
     this.detectImpact(s, t, dt);
     if (this.muted) return;
     if (this.ready) this.updateEngine(s, t);

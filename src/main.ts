@@ -17,6 +17,7 @@ import { createBlobShadow } from './game/blobShadow.ts';
 import { loadTextures } from './render/textures.ts';
 import { Traffic } from './traffic/traffic.ts';
 import { Monuments } from './world/monuments.ts';
+import { Walker } from './game/walker.ts';
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 
@@ -25,6 +26,8 @@ const START = { x: -350, z: -120 };
 const FIXED_DT = 1 / 60;
 /** Attente maximale du photomaillage au démarrage (s) avant de laisser jouer quand même. */
 const PHOTO_WAIT = 30;
+/** Vitesse de marche du joueur à pied (m/s), pour le suivi de caméra. */
+const WALK_SPEED = 1.45;
 
 async function main() {
   const canvas = $<HTMLCanvasElement>('view');
@@ -90,6 +93,12 @@ async function main() {
   car.place(START.x, 200, START.z, 0);
   car.setFrozen(true);
   const cam = new ChaseCamera(r.camera, canvas, world, RAPIER);
+  // Joueur à pied (touche E : descendre / remonter).
+  const walker = new Walker(world, RAPIER);
+  r.scene.add(walker.root);
+  void walker.load('/models/player.glb').catch((err) => console.warn('[piéton joueur] avatar indisponible', err));
+  /** Voiture à l'arrêt quand le joueur est à pied : frein à main serré, moteur au ralenti. */
+  const parkedInput = { throttle: 0, steer: 0, handbrake: true } as unknown as Input;
   cam.occluder = (o, d, len) => (photoOn ? photo.raycast(o, d, len) : null);
   setPhoto(photoOn);
   if (photoOn) {
@@ -142,6 +151,42 @@ async function main() {
     return true;
   }
 
+  // ----- À pied ------------------------------------------------------------
+  const groundAt = (x: number, z: number, from = 600) => {
+    const hit = world.castRay(new RAPIER.Ray({ x, y: from, z }, { x: 0, y: -1, z: 0 }), from + 600, true, undefined, undefined, undefined, walker.body);
+    return hit ? from - hit.timeOfImpact : null;
+  };
+  /** Distance (m) à laquelle on peut remonter dans la voiture. */
+  const ENTER_DIST = 3.2;
+  function exitCar() {
+    if (Math.abs(car.speed) > 4) { toast('Ralentissez pour descendre'); return; }
+    const c = car.position;
+    const f = new THREE.Vector3(0, 0, 1).applyQuaternion(car.quaternion).setY(0).normalize();
+    const heading = Math.atan2(f.x, f.z);
+    // Portière conducteur (gauche), sinon côté passager, sinon sur le toit.
+    for (const side of [1, -1]) {
+      const sx = f.z * side, sz = -f.x * side;
+      const o = { x: c.x, y: c.y + 0.3, z: c.z };
+      const hit = world.castRay(new RAPIER.Ray(o, { x: sx, y: 0, z: sz }), 1.9, true, undefined, undefined, undefined, car.body);
+      if (hit) continue;
+      const x = c.x + sx * 1.45 - f.x * 0.3, z = c.z + sz * 1.45 - f.z * 0.3;
+      const y = groundAt(x, z, c.y + 2);
+      if (y === null || Math.abs(y - c.y) > 2.5) continue;
+      walker.setActive(true, x, y, z, heading);
+      return;
+    }
+    walker.setActive(true, c.x, c.y + 1, c.z, heading);
+  }
+  function enterCar() {
+    const d = walker.position.distanceTo(car.position);
+    if (d > ENTER_DIST) { toast('Rapprochez-vous de votre voiture (E)'); return; }
+    walker.setActive(false);
+    // Voiture retournée pendant la promenade : on la remet sur ses roues.
+    if (car.isFlipped()) spawn(car.position);
+  }
+  /** Position du joueur : la voiture, ou le personnage à pied. */
+  const playerPos = () => (walker.active ? walker.position : car.position);
+
   // ----- Téléportation au repère (touche F ou bouton de la grande carte) ---
   /** Destination en cours de chargement : la voiture reste figée tant que la tuile n'est pas prête. */
   let teleport: { x: number; z: number; t: number } | null = null;
@@ -153,6 +198,7 @@ async function main() {
     if (!started || !spawned || teleport) return;
     if (!wp) { toast('Placez d’abord un repère sur la carte (Tab)'); return; }
     teleport = { x: wp.x, z: wp.z, t: 0 };
+    if (walker.active) walker.setActive(false);
     bigmap.toggle(false);
     car.setFrozen(true);
     tpFade.classList.add('on');
@@ -204,6 +250,9 @@ async function main() {
   let acc = 0;
   let fps = 60, fpsAcc = 0, fpsFrames = 0;
   let flippedFor = 0;
+  let prevHandbrake = false;
+  const hintEl = $('prompt');
+  const speedoEl = $('speedo');
 
   r.renderer.setAnimationLoop(() => {
     const now = performance.now();
@@ -212,7 +261,7 @@ async function main() {
     fpsAcc += dt; fpsFrames++;
     if (fpsAcc > 0.5) { fps = fpsFrames / fpsAcc; fpsAcc = 0; fpsFrames = 0; }
 
-    const pos = car.position;
+    const pos = playerPos();
     tiles.update(teleport ? teleport.x : spawned ? pos.x : START.x, teleport ? teleport.z : spawned ? pos.z : START.z);
     if (teleport) {
       teleport.t += dt;
@@ -262,7 +311,15 @@ async function main() {
     // Commandes.
     input.update(dt);
     if (input.hit('KeyF')) startTeleport();
-    if (input.hit('KeyR') && spawned && !teleport) { spawn(pos); toast('Véhicule replacé'); }
+    if (input.hit('KeyR') && spawned && !teleport) {
+      if (walker.active) { const y = groundAt(pos.x, pos.z); if (y !== null) walker.setActive(true, pos.x, y, pos.z, walker.yaw); }
+      else { spawn(pos); toast('Véhicule replacé'); }
+    }
+    if (input.hit('KeyE') && started && !teleport && !bigmap.open) {
+      if (walker.active) enterCar(); else exitCar();
+    }
+    const jump = input.handbrake && !prevHandbrake;
+    prevHandbrake = input.handbrake;
     if (input.hit('KeyC')) { cam.mode = cam.mode === 'chase' ? 'hood' : 'chase'; }
     if (input.hit('KeyT')) { r.setHour(r.hour + 3); toast(`Heure : ${Math.floor(r.hour)} h`); }
     if (input.hit('KeyG')) {
@@ -299,14 +356,22 @@ async function main() {
     if (started && groundReady && !bigmap.open) {
       const lv = car.body.linvel();
       const fq = new THREE.Vector3(0, 0, 1).applyQuaternion(car.quaternion);
-      traffic.update(dt, tiles.tiles.values(), { x: pos.x, z: pos.z, yaw: Math.atan2(fq.x, fq.z), v: Math.hypot(lv.x, lv.z), vx: lv.x, vz: lv.z }, r.camera);
+      const pl = walker.active
+        ? { x: pos.x, z: pos.z, yaw: walker.yaw, v: walker.speed, vx: walker.vx, vz: walker.vz }
+        : { x: pos.x, z: pos.z, yaw: Math.atan2(fq.x, fq.z), v: Math.hypot(lv.x, lv.z), vx: lv.x, vz: lv.z };
+      traffic.update(dt, tiles.tiles.values(), pl, r.camera);
     }
     if (started && groundReady && !bigmap.open && !teleport) {
       acc += dt;
       let steps = 0;
+      // Déplacement à pied relatif à la caméra (Z avance vers le fond de l'écran).
+      const vh = cam.viewHeading;
+      const fx = Math.sin(vh), fz = Math.cos(vh);
+      const walk = { x: fx * input.forward + fz * input.left, z: fz * input.forward - fx * input.left, run: input.run, jump };
       while (acc >= FIXED_DT && steps < 4) {
-        car.drive(input, FIXED_DT);
+        car.drive(walker.active ? parkedInput : input, FIXED_DT);
         car.updatePhysics(FIXED_DT);
+        if (walker.active) { walker.step(walk, FIXED_DT); walk.jump = false; }
         world.step();
         acc -= FIXED_DT;
         steps++;
@@ -314,37 +379,49 @@ async function main() {
       if (steps === 4) acc = 0;
       if (steps > 0 && car.recoverIfUnderground(RAPIER)) console.info('[voiture] remontée au-dessus du sol', pos.x.toFixed(1), pos.z.toFixed(1));
       // Chute hors du monde ou voiture retournée : on replace.
-      if (pos.y < -50) spawn(pos);
-      flippedFor = car.isFlipped() && Math.abs(car.speed) < 2 ? flippedFor + dt : 0;
+      if (walker.active) walker.rescue(groundAt);
+      else if (pos.y < -50) spawn(pos);
+      flippedFor = !walker.active && car.isFlipped() && Math.abs(car.speed) < 2 ? flippedFor + dt : 0;
       if (flippedFor > 2.5) { spawn(pos); flippedFor = 0; toast('Véhicule replacé'); }
     }
 
     if (started) monuments.update(pos.x, pos.z, (x, z) => tiles.isNearReady(x, z));
     car.sync(nightFactor.value);
-    const p = car.position;
-    const q = car.quaternion;
-    cam.update(dt, p, q, car.speed, car.body);
+    walker.sync(walker.active ? dt : 0);
+    const p = playerPos();
+    const q = walker.active ? new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), walker.yaw) : car.quaternion;
+    if (walker.active) {
+      // La caméra ne repasse derrière le personnage que s'il avance (pas en reculant vers l'écran).
+      const follow = THREE.MathUtils.clamp(input.forward, 0, 1) * Math.min(1, walker.speed / WALK_SPEED);
+      cam.update(dt, p.clone().setY(p.y + 0.45), q, walker.speed, walker.body, { follow });
+    } else cam.update(dt, p, q, car.speed, car.body);
     r.updateSun(p);
     photo.setTint(r.photoTint);
     photo.update(r.camera, canvas.clientHeight || innerHeight);
     if (blob.visible) {
-      const hit = world.castRay(new RAPIER.Ray({ x: p.x, y: p.y + 0.5, z: p.z }, { x: 0, y: -1, z: 0 }), 4, true, undefined, undefined, undefined, car.body);
-      blob.position.set(p.x, hit ? p.y + 0.5 - hit.timeOfImpact + 0.03 : p.y - 0.6, p.z);
-      const bf = new THREE.Vector3(0, 0, 1).applyQuaternion(q);
+      const cp = car.position;
+      const hit = world.castRay(new RAPIER.Ray({ x: cp.x, y: cp.y + 0.5, z: cp.z }, { x: 0, y: -1, z: 0 }), 4, true, undefined, undefined, undefined, car.body);
+      blob.position.set(cp.x, hit ? cp.y + 0.5 - hit.timeOfImpact + 0.03 : cp.y - 0.6, cp.z);
+      const bf = new THREE.Vector3(0, 0, 1).applyQuaternion(car.quaternion);
       blob.rotation.y = Math.atan2(bf.x, bf.z);
     }
-    audio.update({ rpm: car.rpm, load: car.load, gear: car.gear, throttle: input.throttle, speed: car.speed, slip: car.slip, velocity: car.body.linvel(), position: p });
+    // À pied, le moteur tourne au ralenti et s'éloigne avec la distance.
+    const carDist = walker.active ? p.distanceTo(car.position) : 0;
+    audio.update({ rpm: car.rpm, load: car.load, gear: car.gear, throttle: walker.active ? 0 : input.throttle, speed: car.speed, slip: car.slip, velocity: car.body.linvel(), position: car.position, volume: walker.active ? 0.6 * Math.max(0, 1 - carDist / 25) : 1 });
 
     // Écran noir pendant la téléportation : on ne dessine pas, le chargement des tuiles va plus vite.
     if (!teleport || teleport.t < 0.15) r.render();
 
     // HUD.
     if (started) {
-      speedEl.textContent = String(Math.round(Math.abs(car.speed) * 3.6));
+      speedEl.textContent = String(Math.round(Math.abs(walker.active ? walker.speed : car.speed) * 3.6));
+      const near = walker.active && p.distanceTo(car.position) < ENTER_DIST;
+      hintEl.hidden = !near;
+      speedoEl.style.visibility = walker.active ? 'hidden' : '';
       const fwd = new THREE.Vector3(0, 0, 1).applyQuaternion(q);
       minimap.draw(p.x, p.z, Math.atan2(fwd.x, fwd.z));
       bigmap.setPlayer(p.x, p.z, Math.atan2(fwd.x, fwd.z));
-      missions.update(dt, p.x, p.z, car.speed);
+      missions.update(dt, p.x, p.z, walker.active ? walker.speed : car.speed);
       if (bigmap.updateRoute(dt) && !missions.active) toast('Destination atteinte');
       minimap.route = bigmap.route;
       minimap.waypoint = bigmap.waypoint;
@@ -359,7 +436,7 @@ async function main() {
   });
 
   // Accès debug depuis la console.
-  (window as unknown as Record<string, unknown>).__game = { r, tiles, car, traffic, monuments, bigmap, world, cam, photo, input, get started() { return started; } };
+  (window as unknown as Record<string, unknown>).__game = { r, tiles, car, walker, traffic, monuments, bigmap, world, cam, photo, input, get started() { return started; } };
 }
 
 main().catch((err) => {
