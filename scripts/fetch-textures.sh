@@ -14,7 +14,6 @@ declare -A HI=([asphalt]=1 [paving]=1 [plaster]=1 [cobble]=1 [stone]=1 [roof]=1 
 declare -A MATS=(
   [plaster]=Plaster003
   [stone]=Bricks100
-  [glass]=Facade001
   [asphalt]=Asphalt031
   [paving]=PavingStones136
   [cobble]=PavingStones142
@@ -55,6 +54,47 @@ for name in "${!MATS[@]}"; do
   done
   [ -n "$done_ok" ] || echo "introuvable : $name (repli neutre)"
 done
+
+# Atlas de façades : plusieurs vrais matériaux de mur par atlas (une seule texture par carte, pour rester sous la
+# limite de 16 unités de texture du shader des bâtiments). L'ordre des cases (ligne par ligne, depuis le haut à
+# gauche) doit rester celui de WALL_SLOTS / FACADE_SLOTS dans src/render/materials.ts.
+# Murs (4×2) : enduits ×4, pierre de taille (ashlar local), pierre dorée, brique, béton.
+WALL_IDS="Plaster001 Plaster007 PaintedPlaster017 Plaster002 local:ashlar Bricks084 Bricks085 Concrete034"
+# Tours de bureaux (2×2) : façades photographiées (vitrages, ossatures), 13 m de côté.
+FACADE_IDS="Facade018A Facade019A Facade020A Facade006"
+make_atlas() { # nom colonnes "ids"
+  local name=$1 cols=$2 ids=$3
+  [ -f "$OUT/${name}_color.jpg" ] && return 0
+  local dir="$TMP/atlas_$name"; mkdir -p "$dir"
+  local i=0
+  for id in $ids; do
+    if [[ $id == local:* ]]; then
+      for map in color normal roughness; do cp "$OUT/${id#local:}_$map.jpg" "$dir/${i}_$map.jpg"; done
+    else
+      curl -sSfL -o "$TMP/$id.zip" "https://ambientcg.com/get?file=${id}_1K-JPG.zip" && unzip -oq "$TMP/$id.zip" -d "$TMP/$id" || { echo "échec atlas : $id"; return 1; }
+      for map in Color NormalGL Roughness; do
+        src=$(ls "$TMP/$id"/*_"$map".jpg "$TMP/$id"/*/*_"$map".jpg 2>/dev/null | head -1 || true)
+        dst="$dir/${i}_$(echo "$map" | tr 'A-Z' 'a-z' | sed 's/normalgl/normal/').jpg"
+        if [ -n "$src" ]; then cp "$src" "$dst"; else
+          echo "manquant : $id $map (neutre)"
+          case $map in NormalGL) convert -size 1024x1024 xc:'rgb(128,128,255)' "$dst";; *) convert -size 1024x1024 xc:'rgb(200,200,200)' "$dst";; esac
+        fi
+      done
+    fi
+    echo "$name[$i] ← $id"
+    i=$((i + 1))
+  done
+  # Couleur à 1024 px par case, relief et rugosité à 512 px (poids réduit, peu visible).
+  for map in color normal roughness; do
+    px=1024; [ "$map" = color ] || px=512
+    files=(); for ((k = 0; k < i; k++)); do files+=("$dir/${k}_$map.jpg"); done
+    montage "${files[@]}" -resize ${px}x${px}! -tile ${cols}x -geometry +0+0 -strip -quality 80 "$OUT/${name}_$map.jpg"
+  done
+}
+make_atlas wall 4 "$WALL_IDS"
+make_atlas facade 2 "$FACADE_IDS"
+rm -f "$OUT"/glass_*.jpg
+
 echo "$VERSION" > "$OUT/.version"
 ls -la "$OUT"
 du -sh "$OUT"
