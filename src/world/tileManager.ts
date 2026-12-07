@@ -452,6 +452,47 @@ export class TileManager {
     return best;
   }
 
+  /**
+   * Point de chaussée le plus proche (projection exacte sur l'axe des voies des tuiles proches, ponts et
+   * allées comprises) : [x, y, z, cap] ; null si aucune tuile proche n'a de réseau dans `maxD` mètres.
+   */
+  nearestRoadPoint(x: number, z: number, maxD = Infinity): [number, number, number, number] | null {
+    let best: [number, number, number, number] | null = null;
+    let bestD = maxD * maxD;
+    for (const t of this.tiles.values()) {
+      const tr = t.lod === 'near' ? t.data.traffic : null;
+      if (!tr) continue;
+      for (const r of tr.roads) {
+        const p = r.pts, ys = r.ys;
+        for (let k = 0; k + 3 < p.length; k += 2) {
+          const ax = p[k], az = p[k + 1], dx = p[k + 2] - ax, dz = p[k + 3] - az;
+          const l2 = dx * dx + dz * dz;
+          if (l2 < 1e-6) continue;
+          const f = Math.max(0, Math.min(1, ((x - ax) * dx + (z - az) * dz) / l2));
+          const px = ax + dx * f, pz = az + dz * f;
+          const d = (px - x) ** 2 + (pz - z) ** 2;
+          if (d < bestD) {
+            bestD = d;
+            const i = k / 2;
+            best = [px, ys[i] + (ys[i + 1] - ys[i]) * f, pz, Math.atan2(dx, dz)];
+          }
+        }
+      }
+    }
+    return best;
+  }
+
+  /** Vrai si (x, z) tombe dans un bâtiment (à `margin` mètres près) ou dans l'eau (hors îles). */
+  blockedAt(x: number, z: number, margin = 2.5): boolean {
+    const probes = [[0, 0], [margin, 0], [-margin, 0], [0, margin], [0, -margin]];
+    for (const t of this.tiles.values()) {
+      const m = t.data.map;
+      for (const b of m.buildings) for (const [dx, dz] of probes) if (inRing(x + dx, z + dz, b)) return true;
+      if (m.water.some((w) => inRing(x, z, w)) && !m.islands.some((w) => inRing(x, z, w))) return true;
+    }
+    return false;
+  }
+
   stats() {
     let tris = 0;
     for (const t of this.tiles.values()) t.group.traverse((o) => {
@@ -460,4 +501,14 @@ export class TileManager {
     });
     return { tiles: this.tiles.size, pending: this.pending.size, queued: this.queue.length, tris };
   }
+}
+
+/** Point dans un polygone (anneau x, z aplati). */
+function inRing(x: number, z: number, r: ArrayLike<number>): boolean {
+  let inside = false;
+  for (let a = 0, n = r.length / 2, b = n - 1; a < n; b = a++) {
+    const xa = r[a * 2], za = r[a * 2 + 1], xb = r[b * 2], zb = r[b * 2 + 1];
+    if ((za > z) !== (zb > z) && x < ((xb - xa) * (z - za)) / (zb - za) + xa) inside = !inside;
+  }
+  return inside;
 }
