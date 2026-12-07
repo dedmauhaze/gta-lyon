@@ -1,14 +1,15 @@
 import * as THREE from 'three/webgpu';
 
 /**
- * Matériaux CC0 d'ambientCG (public/textures/, voir scripts/fetch-textures.sh).
+ * Matériaux CC0 d'ambientCG (public/textures/, voir scripts/fetch-textures.sh). `wall` et `facade` sont des atlas
+ * (plusieurs matériaux par image, voir sampleAtlas dans materials.ts).
  * Préchargés au démarrage (loadTextures) avant la création des matériaux. Un fichier absent est remplacé
  * par un pixel neutre : le rendu reste correct, simplement sans ce détail.
  */
-export type MatName = 'plaster' | 'stone' | 'glass' | 'asphalt' | 'paving' | 'cobble' | 'leaves' | 'bark' | 'grass' | 'roof' | 'ashlar';
+export type MatName = 'plaster' | 'stone' | 'wall' | 'facade' | 'asphalt' | 'paving' | 'cobble' | 'leaves' | 'bark' | 'grass' | 'roof' | 'ashlar';
 export type MapKind = 'color' | 'normal' | 'roughness' | 'opacity';
 
-const MATS: MatName[] = ['plaster', 'stone', 'glass', 'asphalt', 'paving', 'cobble', 'leaves', 'bark', 'grass', 'roof', 'ashlar'];
+const MATS: MatName[] = ['plaster', 'stone', 'wall', 'facade', 'asphalt', 'paving', 'cobble', 'leaves', 'bark', 'grass', 'roof', 'ashlar'];
 const KINDS: MapKind[] = ['color', 'normal', 'roughness'];
 /** Cartes d'opacité : seulement pour les feuillages. */
 const OPACITY: MatName[] = ['leaves'];

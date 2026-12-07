@@ -2,7 +2,7 @@ import * as THREE from 'three/webgpu';
 import {
   abs, attribute, cameraViewMatrix, clamp, float, floor, fract, fwidth, hash, max, min, mix, mx_noise_float,
   normalize, normalWorld, positionWorld, positionLocal, cameraPosition, screenCoordinate, smoothstep, step, time, uniform, uv, vec2, vec3, vec4, vertexColor,
-  texture, cross, dot, pow, luminance, length, mrt, sin, cos,
+  texture, cross, dot, pow, luminance, length, mrt, sin, cos, dFdx, dFdy,
 } from 'three/tsl';
 import { tex } from './textures.ts';
 
@@ -39,6 +39,27 @@ const isStyle = (s: any, k: number) => step(abs(s.sub(k)), 0.1);
 // ---------------------------------------------------------------------------
 // Façades procédurales
 // ---------------------------------------------------------------------------
+/**
+ * Échantillonne une case d'atlas (cases rangées ligne par ligne depuis le haut à gauche, comme les assemble
+ * scripts/fetch-textures.sh) en répétant `uvT` dans la case. Les dérivées sont prises sur les coordonnées non
+ * repliées : pas de couture de mipmap au bord des carreaux.
+ */
+function sampleAtlas(t: THREE.Texture, uvT: any, slot: any, cols: number, rows: number) {
+  const PAD = 0.004;
+  const row = floor(slot.add(0.5).div(cols));
+  const cell = vec2(slot.sub(row.mul(cols)), float(rows - 1).sub(row));
+  const sc = vec2((1 - 2 * PAD) / cols, (1 - 2 * PAD) / rows);
+  const auv = cell.add(PAD).div(vec2(cols, rows)).add(fract(uvT).mul(sc));
+  return texture(t, auv).grad(dFdx(uvT).mul(sc), dFdy(uvT).mul(sc));
+}
+/** Valeur par case : vals[i] quand slot == i. */
+const bySlot = (slot: any, vals: number[]) => vals.reduce((acc: any, v, i) => acc.add(step(abs(slot.sub(i)), 0.1).mul(v)), float(0));
+/** Tirage pondéré : seuils cumulés croissants → valeur (dernier seuil = 1). */
+const pick = (r: any, opts: [number, number | any][]) => opts.reduce((acc: any, [t, v], i) => {
+  const lo = i === 0 ? 0 : opts[i - 1][0];
+  return acc.add(step(lo, r).mul(float(1).sub(step(t, r))).mul(v));
+}, float(0));
+
 export function createBuildingMaterial(): THREE.MeshStandardNodeMaterial {
   const m = new THREE.MeshStandardNodeMaterial();
   const info = attribute('info', 'vec4');
@@ -55,6 +76,18 @@ export function createBuildingMaterial(): THREE.MeshStandardNodeMaterial {
   const winBottom0 = s0.mul(0.25).add(s1.mul(0.3)).add(s2.mul(0.2)).add(s3.mul(0.12)).add(s4.mul(0.55));
   const winTop = s0.mul(0.86).add(s1.mul(0.8)).add(s2.mul(0.9)).add(s3.mul(0.92)).add(s4.mul(0.85));
 
+  // Matériau de mur réel (atlas CC0 « wall », voir fetch-textures.sh), un par bâtiment selon son style :
+  // 0-3 enduits, 4 pierre de taille, 5 pierre dorée, 6 brique, 7 béton. Une partie des tours de bureaux reçoit
+  // une façade photographiée (atlas « facade ») à la place des fenêtres dessinées.
+  const r1 = fract(seed.mul(5.13)), plasterSlot = floor(fract(seed.mul(17.31)).mul(3.999));
+  const usePhoto = s3.mul(step(r1, 0.6));
+  const wallSlot = s0.mul(pick(r1, [[0.55, plasterSlot], [0.84, 4], [0.95, 5], [1, 6]]))
+    .add(s1.mul(pick(r1, [[0.65, plasterSlot], [0.85, 5], [1, 6]])))
+    .add(s2.mul(pick(r1, [[0.6, 4], [1, 5]])))
+    .add(s3.mul(pick(r1, [[0.85, 7], [1, plasterSlot]])))
+    .add(s4.mul(pick(r1, [[0.4, 7], [0.75, 6], [1, plasterSlot]])));
+  const facadeSlot = floor(fract(seed.mul(23.7)).mul(3.999));
+
   const cell = vec2(uv().x.div(bay), uv().y.div(floorH));
   const f = fract(cell);
   const id = floor(cell);
@@ -63,7 +96,15 @@ export function createBuildingMaterial(): THREE.MeshStandardNodeMaterial {
   // Le motif s'estompe au loin pour éviter le scintillement.
   const detail = float(1).sub(smoothstep(0.12, 0.45, fw));
 
-  const ground = step(id.y, 0.5); // rez-de-chaussée
+  const groundFloor = step(id.y, 0.5); // rez-de-chaussée
+  // Commerces seulement sur une partie des immeubles (rues commerçantes) et des bureaux ; ailleurs, le rez-de-chaussée
+  // est habité (fenêtres, volets). Dans un immeuble commerçant, une travée sur cinq est l'allée (porte d'immeuble).
+  const bayRnd = hash(id.x.mul(5.7).add(seed.mul(313.0)));
+  const hasShops = s0.mul(step(fract(seed.mul(41.3)), 0.45)).add(s3.mul(step(fract(seed.mul(41.3)), 0.3)));
+  const ground = groundFloor.mul(hasShops).mul(step(0.2, bayRnd)); // travée de boutique
+  // Porte d'immeuble en bois (allée) : dans les travées non commerçantes du rez-de-chaussée, une sur trois environ.
+  const entrance = groundFloor.mul(float(1).sub(ground)).mul(s0.add(s1).min(1))
+    .mul(step(bayRnd, mix(float(0.12), float(0.2), hasShops)).add(step(0.93, bayRnd).mul(float(1).sub(hasShops))).min(1));
   // Types de face : 0 mur, 1 toit plat, 2 pan de toit, 3 modénature (corniche, balcon), 4 garde-corps ajouré.
   const isWallF = float(1).sub(step(0.5, face));
   const isOrn = step(2.5, face).mul(float(1).sub(step(3.5, face)));
@@ -75,17 +116,17 @@ export function createBuildingMaterial(): THREE.MeshStandardNodeMaterial {
     .mul(step(0.4, fract(seed.mul(3.3)))).mul(step(0.25, fract(seed.mul(13.7))));
   const winBottom = mix(winBottom0, float(0.03), balcony);
   const hw = winW.mul(0.5);
-  const winUpper = band(f.x, float(0.5).sub(hw), float(0.5).add(hw), aa).mul(band(f.y, winBottom, winTop, aa));
+  const winUpper = band(f.x, float(0.5).sub(hw), float(0.5).add(hw), aa).mul(band(f.y, winBottom, winTop, aa)).mul(float(1).sub(entrance));
   // Devanture : porte vitrée d'un côté, allège peinte sous la vitrine ; une boutique sur cinq a son rideau baissé.
   const shopRnd = hash(id.x.mul(3.1).add(seed.mul(911.0)));
   const doorX0 = mix(float(0.69), float(0.07), step(0.5, fract(shopRnd.mul(7.7))));
   const doorX1 = doorX0.add(0.24);
   const door = band(f.x, doorX0, doorX1, aa);
   const riser = band(f.y, 0.0, 0.16, aa).mul(float(1).sub(door));
-  const isShutDown = step(0.8, shopRnd);
+  const isShutDown = step(0.88, shopRnd);
   const shopArea = band(f.x, 0.07, 0.93, aa).mul(band(f.y, 0.0, 0.78, aa)).mul(float(1).sub(s4)).mul(float(1).sub(s2));
   const shop = shopArea.mul(float(1).sub(riser)).mul(float(1).sub(isShutDown));
-  const windowMask = mix(winUpper, shop, ground).mul(detail).mul(isWallF);
+  const windowMask = mix(winUpper.mul(float(1).sub(usePhoto)), shop, ground).mul(detail).mul(isWallF);
 
   // Fenêtres en retrait (parallaxe) : la vitre est 25 cm derrière la façade, l'embrasure apparaît selon l'angle de vue.
   const Vp = normalize(cameraPosition.sub(positionWorld));
@@ -118,27 +159,24 @@ export function createBuildingMaterial(): THREE.MeshStandardNodeMaterial {
   const grime = mx_noise_float(positionWorld.mul(vec3(0.15, 0.6, 0.15))).mul(0.06)
     .add(float(1).sub(smoothstep(0.0, 4.0, uv().y)).mul(-0.08));
 
-  // Matériaux CC0 (ambientCG) : enduit pour les immeubles et maisons, pierre pour les édifices religieux et
-  // une partie du Vieux-Lyon, verre pour les tours de bureaux. Coordonnées en mètres le long du mur.
+  // Coordonnées en mètres le long du mur ; taille réelle d'un carreau de texture par matériau.
   const wuv = uv();
-  const plasterUV = wuv.div(2.2), stoneUV = wuv.div(vec2(1.6, 1.6)), glassUV = wuv.div(vec2(bay.mul(2), floorH.mul(2)));
-  const useStone = s2.add(s0.mul(step(0.8, fract(seed.mul(5.13))))).min(1);
-  const useGlass = s3.mul(step(0.45, fract(seed.mul(2.71))));
-  const sample = (k: 'color' | 'normal' | 'roughness') => {
-    const a = texture(tex('plaster', k), plasterUV);
-    const b = texture(tex('stone', k), stoneUV);
-    const c = texture(tex('glass', k), glassUV);
-    return mix(mix(a, b, useStone), c, useGlass);
-  };
+  const wallUV = wuv.div(bySlot(wallSlot, [2.6, 2.4, 2.8, 2.5, 4.2, 2.8, 1.3, 3.0]));
+  // Façades photographiées : ~6 étages (3,3 m) par carreau, 8 pour la grille fine de Facade006.
+  const facadeUV = wuv.div(mix(float(19.5), float(26.0), step(2.5, facadeSlot)));
+  const sample = (k: 'color' | 'normal' | 'roughness') =>
+    mix(sampleAtlas(tex('wall', k), wallUV, wallSlot, 4, 2), sampleAtlas(tex('facade', k), facadeUV, facadeSlot, 2, 2), usePhoto);
   const albedo = sample('color').rgb;
-  // Teinte de la palette lyonnaise conservée : on n'emprunte à la photo que ses variations (normalisées).
+  // Enduits : teinte de la palette lyonnaise conservée, on n'emprunte à la photo que ses variations (normalisées).
+  // Pierre, brique, béton et façades photographiées : couleur réelle du matériau, à peine teintée.
   const texVar = albedo.div(max(luminance(albedo), 0.05)).mul(luminance(albedo).div(0.55)).clamp(0, 2);
-  const wallTint = mix(base.rgb, vec3(1), useGlass.mul(0.85));
+  const keepTex = mix(bySlot(wallSlot, [0, 0, 0, 0, 0.85, 0.9, 0.9, 0.75]), float(1), usePhoto);
+  const wallTint = mix(base.rgb.mul(mix(float(1), texVar, float(0.6))), albedo.mul(base.rgb.div(max(luminance(base.rgb), 0.05)).mul(0.12).add(0.88)), keepTex);
   // Coulures sous les appuis de fenêtre (eau de pluie) : traînées verticales irrégulières qui s'estompent vers le bas.
   const streakN = mx_noise_float(vec3(uv().x.mul(6.0), uv().y.mul(0.4), seed.mul(10.0))).mul(0.5).add(0.5);
   const streak = band(f.x, float(0.5).sub(hw), float(0.5).add(hw), aa).mul(smoothstep(winBottom.sub(0.45), winBottom, f.y))
     .mul(step(f.y, winBottom)).mul(streakN).mul(float(1).sub(ground)).mul(float(1).sub(s3)).mul(detail).mul(0.16);
-  const wall = wallTint.mul(mix(float(1), texVar, float(0.6))).mul(float(1).add(grime).sub(streak)).mul(float(1).sub(ledge));
+  const wall = wallTint.mul(float(1).add(grime).sub(streak)).mul(float(1).sub(ledge));
 
   // Fenêtres : encadrement clair, ombre portée du linteau, vitre qui reflète le ciel (Fresnel).
   const hwF = hw.add(0.05);
@@ -172,7 +210,11 @@ export function createBuildingMaterial(): THREE.MeshStandardNodeMaterial {
   const backWall = mix(vec3(0.58, 0.53, 0.45), vec3(0.42, 0.45, 0.48), shopSeed);
   const goods = mix(mix(backWall, itemCol, item), vec3(0.32, 0.24, 0.17), board);
   const shopFloor = step(by, 0.05);
-  const shopInterior = mix(goods, vec3(0.08, 0.07, 0.06), shopFloor).mul(0.5);
+  // Deux boutiques sur trois : pas de rayonnages visibles, salle sombre (café, agence, restaurant) éclairée par le haut.
+  const shelfShop = step(fract(shopSeed.mul(3.7)), 0.35);
+  const goodsMuted = mix(vec3(luminance(goods)), goods, 0.55);
+  const room = mix(vec3(0.10, 0.085, 0.07), vec3(0.30, 0.24, 0.17), smoothstep(1.2, 2.6, by)).mul(hash(floor(bx.div(0.9)).add(shopSeed.mul(9.0))).mul(0.3).add(0.85));
+  const shopInterior = mix(mix(room, goodsMuted, shelfShop), vec3(0.08, 0.07, 0.06), shopFloor).mul(0.5);
   const winInterior = mix(interior, shopInterior, ground);
   const reflAmt = mix(fres.mul(0.75).add(0.25), fres.mul(0.7).add(0.18), ground);
   const glassCol = mix(winInterior, skyRefl, reflAmt).mul(float(1).sub(lintelShadow.mul(float(1).sub(ground))));
@@ -186,11 +228,11 @@ export function createBuildingMaterial(): THREE.MeshStandardNodeMaterial {
   color = mix(color, shutterColor.mul(texVar.mul(0.3).add(0.7)), shutterMask);
   // Devanture : encadrement peint (vert anglais, bordeaux, noir, bleu nuit) et enseigne au-dessus de la vitrine.
   const shopHue = fract(seed.mul(5.9).add(id.x.mul(0.37)));
-  const shopPaint = mix(mix(vec3(0.07, 0.16, 0.11), vec3(0.28, 0.06, 0.07), step(0.3, shopHue)),
-    mix(vec3(0.04, 0.04, 0.045), vec3(0.07, 0.10, 0.20), step(0.8, shopHue)), step(0.55, shopHue));
+  const shopPaint = mix(mix(mix(vec3(0.07, 0.13, 0.10), vec3(0.20, 0.07, 0.07), step(0.2, shopHue)), vec3(0.22, 0.14, 0.08), step(0.35, shopHue)),
+    mix(mix(vec3(0.04, 0.04, 0.045), vec3(0.20, 0.20, 0.20), step(0.62, shopHue)), vec3(0.07, 0.09, 0.15), step(0.88, shopHue)), step(0.5, shopHue));
   const shopZone = ground.mul(float(1).sub(s4)).mul(float(1).sub(s2)).mul(isWallF).mul(detail);
   const shopFrame = band(f.x, 0.04, 0.96, aa).mul(band(f.y, 0.0, 0.9, aa)).sub(shopArea).clamp(0, 1);
-  const sign = band(f.x, 0.07, 0.93, aa).mul(band(f.y, 0.81, 0.89, aa));
+  const sign = band(f.x, 0.07, 0.93, aa).mul(band(f.y, 0.81, 0.89, aa)).mul(step(0.5, fract(shopRnd.mul(19.3))));
   const doorRail = band(f.y, 0.0, 0.1, aa).mul(door);
   const bar = (x: any, c: any) => band(x, c.sub(0.012), c.add(0.012), aa);
   const shopBars = bar(f.x, doorX0).add(bar(f.x, doorX1)).add(band(f.y, 0.655, 0.675, aa)).add(bar(f.x, float(0.5).add(fract(shopRnd.mul(3.3)).sub(0.5).mul(0.1))).mul(float(1).sub(door)))
@@ -203,19 +245,22 @@ export function createBuildingMaterial(): THREE.MeshStandardNodeMaterial {
   const shutterMetal = mix(vec3(0.46, 0.47, 0.48), vec3(0.34, 0.35, 0.36), smoothstep(0.7, 0.95, slat))
     .mul(mx_noise_float(positionWorld.mul(vec3(0.8, 3.0, 0.8))).mul(0.08).add(1)).mul(float(1).add(grime));
   color = mix(color, shutterMetal, closedShop.mul(band(f.x, 0.07, 0.93, aa)).mul(band(f.y, 0.0, 0.8, aa)));
-  // Enseigne : lettrage clair centré (glyphes à jambages et barres tirés au hasard), longueur variable.
-  const textW = fract(shopRnd.mul(13.1)).mul(0.35).add(0.3);
-  const textZone = band(f.x, float(0.5).sub(textW.mul(0.5)), float(0.5).add(textW.mul(0.5)), aa);
-  const lx = f.x.mul(bay).div(0.15);
-  const lf = fract(lx), ly = f.y.sub(0.826).div(0.048);
-  const glyph = hash(floor(lx).add(seed.mul(131.0)).add(id.x.mul(17.0)));
-  const gb = (k: number) => step(0.5, fract(glyph.mul(2 ** k)));
-  const inBox = band(ly, 0.0, 1.0, float(0.02)).mul(band(lf, 0.08, 0.78, float(0.02))).mul(step(0.1, glyph));
-  const strokes = step(lf, 0.22).add(step(0.58, lf).mul(gb(1)))
-    .add(step(0.82, ly).mul(gb(2))).add(band(ly, 0.42, 0.58, float(0.02)).mul(gb(3))).add(step(ly, 0.18).mul(gb(4))).min(1);
-  const letters = strokes.mul(inBox).mul(textZone).mul(sign).mul(shopZone);
-  const letterCol = mix(vec3(0.93, 0.86, 0.66), vec3(0.95, 0.95, 0.93), step(0.5, shopRnd));
-  color = mix(color, letterCol, letters.mul(0.9));
+  // Enseigne : simple plaque claire centrée (pas de faux lettrage), une enseigne sur deux.
+  const plateW = fract(shopRnd.mul(13.1)).mul(0.3).add(0.25);
+  const plate = band(f.x, float(0.5).sub(plateW.mul(0.5)), float(0.5).add(plateW.mul(0.5)), aa).mul(band(f.y, 0.825, 0.875, aa)).mul(sign).mul(shopZone);
+  color = mix(color, mix(vec3(0.85, 0.80, 0.66), vec3(0.9, 0.9, 0.88), step(0.5, shopRnd)), plate.mul(0.5));
+  // Porte d'immeuble : vantaux en bois peint à panneaux, imposte vitrée, encadrement de pierre.
+  const dX = band(f.x, 0.26, 0.74, aa), dY = band(f.y, 0.0, 0.8, aa);
+  const dSurround = band(f.x, 0.22, 0.78, aa).mul(band(f.y, 0.0, 0.84, aa)).sub(dX.mul(dY)).clamp(0, 1);
+  const leaf = fract(f.x.sub(0.26).div(0.24));
+  const panelsD = band(leaf, 0.15, 0.85, aa).mul(band(fract(f.y.div(0.2)), 0.12, 0.88, aa));
+  const transom = band(f.y, 0.66, 0.78, aa);
+  const doorHue = fract(seed.mul(8.1));
+  const doorWood = mix(mix(vec3(0.20, 0.12, 0.07), vec3(0.08, 0.14, 0.11), step(0.55, doorHue)), vec3(0.10, 0.10, 0.12), step(0.85, doorHue));
+  const doorCol = mix(mix(doorWood.mul(0.75), doorWood, panelsD), skyRefl.mul(0.35), transom);
+  const entr = entrance.mul(isWallF).mul(detail);
+  color = mix(color, doorCol, dX.mul(dY).mul(entr));
+  color = mix(color, wall.mul(1.08), dSurround.mul(entr).mul(0.7));
 
   // Garde-corps en fer forgé (immeubles anciens) : balcon filant au 2e et au 5e, appuis de fenêtre ailleurs.
   const oldStyle = s0.add(s1).min(1).mul(float(1).sub(ground)).mul(detail);
@@ -279,7 +324,7 @@ export function createBuildingMaterial(): THREE.MeshStandardNodeMaterial {
   m.colorNode = vec4(mix(mix(facadeCol, ironCol, isRail), glassHouse, s5), 1);
 
   const texRough = sample('roughness').r;
-  m.roughnessNode = mix(mix(mix(mix(texRough.mul(0.3).add(0.62), float(0.08), windowMask), float(0.75), isRoof), float(0.45), isRail), float(0.12), s5);
+  m.roughnessNode = mix(mix(mix(mix(mix(texRough.mul(0.3).add(0.62), texRough, usePhoto), float(0.08), windowMask), float(0.75), isRoof), float(0.45), isRail), float(0.12), s5);
 
   // Relief des matériaux : carte de normales en espace tangent (murs verticaux : T = haut × N, B = haut).
   const nT = sample('normal').xyz.mul(2).sub(1);
@@ -300,7 +345,11 @@ export function createBuildingMaterial(): THREE.MeshStandardNodeMaterial {
   const lit = step(0.55, hash(winSeed.mul(91.7))).mul(float(1).sub(closed));
   const warm = mix(vec3(1.0, 0.72, 0.42), vec3(0.85, 0.9, 1.0), step(0.85, winSeed));
   const shopGlow = ground.mul(1.6);
-  m.emissiveNode = warm.mul(windowMask.mul(lit.add(shopGlow)).mul(nightFactor).mul(isWallF).mul(float(1).sub(s5)).mul(1.4));
+  // Façades photographiées : les vitrages (peu rugueux) s'allument travée par travée, sur la trame de la photo.
+  const officeId = floor(facadeUV.mul(vec2(bySlot(facadeSlot, [6, 4, 4, 14]), bySlot(facadeSlot, [6, 6, 6, 8]))));
+  const officeLit = step(0.6, hash(officeId.x.mul(7.3).add(officeId.y.mul(113.0)).add(seed.mul(5113.0))));
+  const photoGlass = float(1).sub(smoothstep(0.25, 0.5, texRough)).mul(officeLit).mul(usePhoto).mul(float(1).sub(ground));
+  m.emissiveNode = warm.mul(windowMask.mul(lit.add(shopGlow)).add(photoGlass.mul(0.8)).mul(nightFactor).mul(isWallF).mul(float(1).sub(s5)).mul(1.4));
   return m;
 }
 
