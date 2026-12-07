@@ -1,6 +1,7 @@
 """Piétons : conversion d'avatars Microsoft Rocketbox (licence MIT) en GLB légers pour le jeu.
 
 Usage : python scripts/pedestrians.py <dossier microsoft-rocketbox>   (module « bpy » requis : pip install bpy)
+        python scripts/pedestrians.py --player <dossier microsoft-rocketbox>   (avatar du joueur à pied : walk, run, idle)
 Source : https://github.com/microsoft/Microsoft-Rocketbox (MIT, © 2020 Microsoft).
 Sortie : public/models/peds/<avatar>.glb, chacun avec deux animations sur place : « walk » et « idle ».
 
@@ -21,6 +22,8 @@ ANIM = {
     'm': {'walk': 'all_animations_max_motextr_xy/m_walk_neutral_01.max.fbx', 'idle': 'all_animations_max_motextr_static/m_idle_neutral_01.max.fbx'},
     'f': {'walk': 'all_animations_max_motextr_xy/f_walk_neutral_01.max.fbx', 'idle': 'all_animations_max_motextr_static/f_idle_neutral_01.max.fbx'},
 }
+# Joueur à pied : un avatar absent de la foule, avec une course en plus.
+PLAYER = ('Male_Adult_08', {**ANIM['m'], 'run': 'all_animations_max_motextr_xy/m_run_neutral_01.max.fbx'})
 CORE = {'Bip01', 'Bip01 Pelvis', 'Bip01 Spine', 'Bip01 Spine1', 'Bip01 Spine2', 'Bip01 Neck', 'Bip01 Head'}
 for s in ('L', 'R'):
     CORE |= {f'Bip01 {s} {b}' for b in ('Clavicle', 'UpperArm', 'Forearm', 'Hand', 'Thigh', 'Calf', 'Foot', 'Toe0')}
@@ -42,7 +45,7 @@ def load_rgba(img, size):
     return px
 
 
-def convert(name):
+def convert(name, anims=None, dst=None):
     bpy.ops.wm.read_factory_settings(use_empty=True)
     sex = 'f' if name.startswith('Female') else 'm'
     bpy.ops.import_scene.fbx(filepath=f'{SRC}/Assets/Avatars/Adults/{name}/Export/{name}.fbx')
@@ -140,7 +143,7 @@ def convert(name):
     # --- Animations : reciblage en espace monde (le repos des squelettes d'animation diffère du T-pose) ---------
     arm.animation_data_create()
     bpy.context.scene.render.fps = 30
-    for clip, rel in ANIM[sex].items():
+    for clip, rel in (anims or ANIM[sex]).items():
         before = set(bpy.data.objects)
         acts_before = set(bpy.data.actions)
         bpy.ops.import_scene.fbx(filepath=f'{SRC}/Assets/Animations/{rel}')
@@ -152,6 +155,8 @@ def convert(name):
             if fc.data_path == 'location' and fc.array_index in (0, 1):
                 # Déplacement racine retiré (le piéton avance par le jeu).
                 v0 = fc.keyframe_points[0].co[1]
+                d = fc.keyframe_points[-1].co[1] - v0
+                if abs(d) > 1e-3: print(f'  {clip}: axe {fc.array_index} {d:.3f} u en {(f1 - f0) / 30:.2f} s')
                 for k in fc.keyframe_points:
                     k.co[1] = v0; k.handle_left[1] = v0; k.handle_right[1] = v0
         for pb in arm.pose.bones:
@@ -182,7 +187,7 @@ def convert(name):
             if a2.users == 0 or a2 is act: bpy.data.actions.remove(a2)
     # Les pistes NLA s'additionnent dans la scène : on les exporte une à une (mode NLA_TRACKS).
     tris = sum(len(p.vertices) - 2 for p in mesh.data.polygons)
-    dst = os.path.join(OUT, f'{name.replace("_Adult", "").lower()}.glb')
+    dst = dst or os.path.join(OUT, f'{name.replace("_Adult", "").lower()}.glb')
     bpy.ops.export_scene.gltf(filepath=dst, export_format='GLB', export_image_format='WEBP', export_image_quality=82,
                               export_animation_mode='NLA_TRACKS', export_skins=True, export_morph=False,
                               export_force_sampling=True, export_frame_step=1, export_def_bones=False,
@@ -190,5 +195,8 @@ def convert(name):
     print(f'{name}: {tris} tris, {os.path.getsize(dst) // 1024} Ko')
 
 
+if '--player' in sys.argv:
+    convert(PLAYER[0], PLAYER[1], os.path.join(ROOT, 'public/models/player.glb'))
+    sys.exit()
 for n in AV if len(sys.argv) < 3 or not sys.argv[-2].startswith('--only') else [sys.argv[-2][7:]]:
     convert(n)
