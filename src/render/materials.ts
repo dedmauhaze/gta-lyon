@@ -96,7 +96,15 @@ export function createBuildingMaterial(): THREE.MeshStandardNodeMaterial {
   // Le motif s'estompe au loin pour éviter le scintillement.
   const detail = float(1).sub(smoothstep(0.12, 0.45, fw));
 
-  const ground = step(id.y, 0.5); // rez-de-chaussée
+  const groundFloor = step(id.y, 0.5); // rez-de-chaussée
+  // Commerces seulement sur une partie des immeubles (rues commerçantes) et des bureaux ; ailleurs, le rez-de-chaussée
+  // est habité (fenêtres, volets). Dans un immeuble commerçant, une travée sur cinq est l'allée (porte d'immeuble).
+  const bayRnd = hash(id.x.mul(5.7).add(seed.mul(313.0)));
+  const hasShops = s0.mul(step(fract(seed.mul(41.3)), 0.45)).add(s3.mul(step(fract(seed.mul(41.3)), 0.3)));
+  const ground = groundFloor.mul(hasShops).mul(step(0.2, bayRnd)); // travée de boutique
+  // Porte d'immeuble en bois (allée) : dans les travées non commerçantes du rez-de-chaussée, une sur trois environ.
+  const entrance = groundFloor.mul(float(1).sub(ground)).mul(s0.add(s1).min(1))
+    .mul(step(bayRnd, mix(float(0.12), float(0.2), hasShops)).add(step(0.93, bayRnd).mul(float(1).sub(hasShops))).min(1));
   // Types de face : 0 mur, 1 toit plat, 2 pan de toit, 3 modénature (corniche, balcon), 4 garde-corps ajouré.
   const isWallF = float(1).sub(step(0.5, face));
   const isOrn = step(2.5, face).mul(float(1).sub(step(3.5, face)));
@@ -108,14 +116,14 @@ export function createBuildingMaterial(): THREE.MeshStandardNodeMaterial {
     .mul(step(0.4, fract(seed.mul(3.3)))).mul(step(0.25, fract(seed.mul(13.7))));
   const winBottom = mix(winBottom0, float(0.03), balcony);
   const hw = winW.mul(0.5);
-  const winUpper = band(f.x, float(0.5).sub(hw), float(0.5).add(hw), aa).mul(band(f.y, winBottom, winTop, aa));
+  const winUpper = band(f.x, float(0.5).sub(hw), float(0.5).add(hw), aa).mul(band(f.y, winBottom, winTop, aa)).mul(float(1).sub(entrance));
   // Devanture : porte vitrée d'un côté, allège peinte sous la vitrine ; une boutique sur cinq a son rideau baissé.
   const shopRnd = hash(id.x.mul(3.1).add(seed.mul(911.0)));
   const doorX0 = mix(float(0.69), float(0.07), step(0.5, fract(shopRnd.mul(7.7))));
   const doorX1 = doorX0.add(0.24);
   const door = band(f.x, doorX0, doorX1, aa);
   const riser = band(f.y, 0.0, 0.16, aa).mul(float(1).sub(door));
-  const isShutDown = step(0.8, shopRnd);
+  const isShutDown = step(0.88, shopRnd);
   const shopArea = band(f.x, 0.07, 0.93, aa).mul(band(f.y, 0.0, 0.78, aa)).mul(float(1).sub(s4)).mul(float(1).sub(s2));
   const shop = shopArea.mul(float(1).sub(riser)).mul(float(1).sub(isShutDown));
   const windowMask = mix(winUpper.mul(float(1).sub(usePhoto)), shop, ground).mul(detail).mul(isWallF);
@@ -202,7 +210,11 @@ export function createBuildingMaterial(): THREE.MeshStandardNodeMaterial {
   const backWall = mix(vec3(0.58, 0.53, 0.45), vec3(0.42, 0.45, 0.48), shopSeed);
   const goods = mix(mix(backWall, itemCol, item), vec3(0.32, 0.24, 0.17), board);
   const shopFloor = step(by, 0.05);
-  const shopInterior = mix(goods, vec3(0.08, 0.07, 0.06), shopFloor).mul(0.5);
+  // Deux boutiques sur trois : pas de rayonnages visibles, salle sombre (café, agence, restaurant) éclairée par le haut.
+  const shelfShop = step(fract(shopSeed.mul(3.7)), 0.35);
+  const goodsMuted = mix(vec3(luminance(goods)), goods, 0.55);
+  const room = mix(vec3(0.10, 0.085, 0.07), vec3(0.30, 0.24, 0.17), smoothstep(1.2, 2.6, by)).mul(hash(floor(bx.div(0.9)).add(shopSeed.mul(9.0))).mul(0.3).add(0.85));
+  const shopInterior = mix(mix(room, goodsMuted, shelfShop), vec3(0.08, 0.07, 0.06), shopFloor).mul(0.5);
   const winInterior = mix(interior, shopInterior, ground);
   const reflAmt = mix(fres.mul(0.75).add(0.25), fres.mul(0.7).add(0.18), ground);
   const glassCol = mix(winInterior, skyRefl, reflAmt).mul(float(1).sub(lintelShadow.mul(float(1).sub(ground))));
@@ -216,11 +228,11 @@ export function createBuildingMaterial(): THREE.MeshStandardNodeMaterial {
   color = mix(color, shutterColor.mul(texVar.mul(0.3).add(0.7)), shutterMask);
   // Devanture : encadrement peint (vert anglais, bordeaux, noir, bleu nuit) et enseigne au-dessus de la vitrine.
   const shopHue = fract(seed.mul(5.9).add(id.x.mul(0.37)));
-  const shopPaint = mix(mix(vec3(0.07, 0.16, 0.11), vec3(0.28, 0.06, 0.07), step(0.3, shopHue)),
-    mix(vec3(0.04, 0.04, 0.045), vec3(0.07, 0.10, 0.20), step(0.8, shopHue)), step(0.55, shopHue));
+  const shopPaint = mix(mix(mix(vec3(0.07, 0.13, 0.10), vec3(0.20, 0.07, 0.07), step(0.2, shopHue)), vec3(0.22, 0.14, 0.08), step(0.35, shopHue)),
+    mix(mix(vec3(0.04, 0.04, 0.045), vec3(0.20, 0.20, 0.20), step(0.62, shopHue)), vec3(0.07, 0.09, 0.15), step(0.88, shopHue)), step(0.5, shopHue));
   const shopZone = ground.mul(float(1).sub(s4)).mul(float(1).sub(s2)).mul(isWallF).mul(detail);
   const shopFrame = band(f.x, 0.04, 0.96, aa).mul(band(f.y, 0.0, 0.9, aa)).sub(shopArea).clamp(0, 1);
-  const sign = band(f.x, 0.07, 0.93, aa).mul(band(f.y, 0.81, 0.89, aa));
+  const sign = band(f.x, 0.07, 0.93, aa).mul(band(f.y, 0.81, 0.89, aa)).mul(step(0.5, fract(shopRnd.mul(19.3))));
   const doorRail = band(f.y, 0.0, 0.1, aa).mul(door);
   const bar = (x: any, c: any) => band(x, c.sub(0.012), c.add(0.012), aa);
   const shopBars = bar(f.x, doorX0).add(bar(f.x, doorX1)).add(band(f.y, 0.655, 0.675, aa)).add(bar(f.x, float(0.5).add(fract(shopRnd.mul(3.3)).sub(0.5).mul(0.1))).mul(float(1).sub(door)))
@@ -233,19 +245,22 @@ export function createBuildingMaterial(): THREE.MeshStandardNodeMaterial {
   const shutterMetal = mix(vec3(0.46, 0.47, 0.48), vec3(0.34, 0.35, 0.36), smoothstep(0.7, 0.95, slat))
     .mul(mx_noise_float(positionWorld.mul(vec3(0.8, 3.0, 0.8))).mul(0.08).add(1)).mul(float(1).add(grime));
   color = mix(color, shutterMetal, closedShop.mul(band(f.x, 0.07, 0.93, aa)).mul(band(f.y, 0.0, 0.8, aa)));
-  // Enseigne : lettrage clair centré (glyphes à jambages et barres tirés au hasard), longueur variable.
-  const textW = fract(shopRnd.mul(13.1)).mul(0.35).add(0.3);
-  const textZone = band(f.x, float(0.5).sub(textW.mul(0.5)), float(0.5).add(textW.mul(0.5)), aa);
-  const lx = f.x.mul(bay).div(0.15);
-  const lf = fract(lx), ly = f.y.sub(0.826).div(0.048);
-  const glyph = hash(floor(lx).add(seed.mul(131.0)).add(id.x.mul(17.0)));
-  const gb = (k: number) => step(0.5, fract(glyph.mul(2 ** k)));
-  const inBox = band(ly, 0.0, 1.0, float(0.02)).mul(band(lf, 0.08, 0.78, float(0.02))).mul(step(0.1, glyph));
-  const strokes = step(lf, 0.22).add(step(0.58, lf).mul(gb(1)))
-    .add(step(0.82, ly).mul(gb(2))).add(band(ly, 0.42, 0.58, float(0.02)).mul(gb(3))).add(step(ly, 0.18).mul(gb(4))).min(1);
-  const letters = strokes.mul(inBox).mul(textZone).mul(sign).mul(shopZone);
-  const letterCol = mix(vec3(0.93, 0.86, 0.66), vec3(0.95, 0.95, 0.93), step(0.5, shopRnd));
-  color = mix(color, letterCol, letters.mul(0.9));
+  // Enseigne : simple plaque claire centrée (pas de faux lettrage), une enseigne sur deux.
+  const plateW = fract(shopRnd.mul(13.1)).mul(0.3).add(0.25);
+  const plate = band(f.x, float(0.5).sub(plateW.mul(0.5)), float(0.5).add(plateW.mul(0.5)), aa).mul(band(f.y, 0.825, 0.875, aa)).mul(sign).mul(shopZone);
+  color = mix(color, mix(vec3(0.85, 0.80, 0.66), vec3(0.9, 0.9, 0.88), step(0.5, shopRnd)), plate.mul(0.5));
+  // Porte d'immeuble : vantaux en bois peint à panneaux, imposte vitrée, encadrement de pierre.
+  const dX = band(f.x, 0.26, 0.74, aa), dY = band(f.y, 0.0, 0.8, aa);
+  const dSurround = band(f.x, 0.22, 0.78, aa).mul(band(f.y, 0.0, 0.84, aa)).sub(dX.mul(dY)).clamp(0, 1);
+  const leaf = fract(f.x.sub(0.26).div(0.24));
+  const panelsD = band(leaf, 0.15, 0.85, aa).mul(band(fract(f.y.div(0.2)), 0.12, 0.88, aa));
+  const transom = band(f.y, 0.66, 0.78, aa);
+  const doorHue = fract(seed.mul(8.1));
+  const doorWood = mix(mix(vec3(0.20, 0.12, 0.07), vec3(0.08, 0.14, 0.11), step(0.55, doorHue)), vec3(0.10, 0.10, 0.12), step(0.85, doorHue));
+  const doorCol = mix(mix(doorWood.mul(0.75), doorWood, panelsD), skyRefl.mul(0.35), transom);
+  const entr = entrance.mul(isWallF).mul(detail);
+  color = mix(color, doorCol, dX.mul(dY).mul(entr));
+  color = mix(color, wall.mul(1.08), dSurround.mul(entr).mul(0.7));
 
   // Garde-corps en fer forgé (immeubles anciens) : balcon filant au 2e et au 5e, appuis de fenêtre ailleurs.
   const oldStyle = s0.add(s1).min(1).mul(float(1).sub(ground)).mul(detail);
