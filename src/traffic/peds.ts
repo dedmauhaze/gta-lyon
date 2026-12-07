@@ -46,6 +46,8 @@ export interface Ped {
   animAcc: number;
   rayTimer: number;
   dead: boolean;
+  /** Promène un chien. */
+  pet: boolean;
 }
 
 export class Pedestrians {
@@ -96,7 +98,7 @@ export class Pedestrians {
       x, z, y: h.ya + (h.yb - h.ya) * (t / h.len) - 0.05, yaw: Math.atan2(h.ux, h.uz), speed, v: speed, f,
       h: h.id, s, endX: x, endZ: z, wps: [], after: null, zebra: null, registered: false, crossing: false,
       idle: Math.random() < 0.12 ? 3 + Math.random() * 8 : 0, fleeCool: 0,
-      tpl, obj, mixer, walkA, idleA, animAcc: 0, rayTimer: Math.random() * 0.2, dead: false,
+      tpl, obj, mixer, walkA, idleA, animAcc: 0, rayTimer: Math.random() * 0.2, dead: false, pet: false,
     };
     // Les uns marchent dans le sens de la voie, les autres en sens inverse.
     if (Math.random() < 0.5) { p.h = h.twin; p.s = -s; }

@@ -1,0 +1,72 @@
+name: Animaux de compagnie (modèles Sketchfab CC BY)
+
+on:
+  push:
+    paths:
+      - .github/workflows/animals.yml
+      - scripts/animals.txt
+      - scripts/keep-anims.mjs
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  fetch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Téléchargement, licence vérifiée, allègement
+        env:
+          SKETCHFAB_TOKEN: ${{ secrets.SKETCHFAB_TOKEN }}
+        run: |
+          npm i -g @gltf-transform/cli@4.1.1
+          (cd scripts && npm i --no-save --no-package-lock @gltf-transform/core@4.1.1 @gltf-transform/extensions@4.1.1 @gltf-transform/functions@4.1.1)
+          mkdir -p public/models/animals /tmp/sf
+          echo "Animaux de compagnie (Sketchfab), licence vérifiée via l'API au téléchargement :" > public/models/animals/CREDITS.txt
+          grep -v '^#' scripts/animals.txt | while read -r uid name faces anims; do
+            [ -z "$uid" ] && continue
+            python3 - "$uid" "$name" <<'PY'
+          import json, os, sys, urllib.request, zipfile, io
+          uid, name = sys.argv[1], sys.argv[2]
+          tok = os.environ['SKETCHFAB_TOKEN']
+          def get(u, auth=True):
+              req = urllib.request.Request(u, headers={'Authorization': f'Token {tok}'} if auth else {})
+              return urllib.request.urlopen(req, timeout=300).read()
+          m = json.loads(get(f'https://api.sketchfab.com/v3/models/{uid}', False))
+          lic = (m.get('license') or {}).get('slug', '')
+          if lic not in ('by', 'cc0'):
+              sys.exit(f'{uid}: licence {lic} refusée')
+          d = json.loads(get(f'https://api.sketchfab.com/v3/models/{uid}/download'))
+          out = f'/tmp/sf/{name}'
+          os.makedirs(out, exist_ok=True)
+          if 'glb' in d:
+              open(f'{out}/{name}.glb', 'wb').write(get(d['glb']['url'], False))
+          else:
+              zipfile.ZipFile(io.BytesIO(get(d['gltf']['url'], False))).extractall(out)
+          with open('public/models/animals/CREDITS.txt', 'a') as f:
+              f.write(f"- {name}.glb : « {m['name']} » par {m['user']['displayName']} ({m['user']['username']}), {m['license']['label']}, {m['viewerUrl']}\n")
+          print(uid, name, lic, m['faceCount'], 'faces')
+          PY
+            src=$(ls /tmp/sf/$name/*.glb /tmp/sf/$name/scene.gltf 2>/dev/null | head -1)
+            if [ -n "$anims" ]; then node scripts/keep-anims.mjs "$src" /tmp/sf/$name.a.glb "$anims"; else gltf-transform copy "$src" /tmp/sf/$name.a.glb; fi
+            gltf-transform weld /tmp/sf/$name.a.glb /tmp/sf/$name.b.glb
+            gltf-transform simplify /tmp/sf/$name.b.glb /tmp/sf/$name.c.glb --ratio "$faces" --error 0.002
+            gltf-transform resize /tmp/sf/$name.c.glb /tmp/sf/$name.d.glb --width 1024 --height 1024
+            gltf-transform prune /tmp/sf/$name.d.glb public/models/animals/$name.glb
+            gltf-transform inspect public/models/animals/$name.glb | head -40 || true
+          done
+          ls -la public/models/animals
+          cat public/models/animals/CREDITS.txt
+      - name: Commit
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add public/models/animals
+          git rm -q --cached --ignore-unmatch public/models/animals/shiba.glb; rm -f public/models/animals/shiba.glb
+          git diff --cached --quiet || git commit -m "Animaux de compagnie : modèles Sketchfab CC BY allégés"
+          git pull --rebase origin "${GITHUB_REF_NAME}" && git push origin HEAD:"${GITHUB_REF_NAME}"

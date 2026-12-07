@@ -1,0 +1,4 @@
+# Animaux de compagnie (Sketchfab, CC BY / CC0 uniquement, animés) : UID nom ratio_de_simplification [animations_gardées]
+42c8f95d9a83481f93e84d706ca03729 labrador 0.4 labrador_(walk_fwd_01|trot_fwd_01|idle_sniff_01|idle_sit_pose_01|idle_one_off_smell_air_01|idle_rest_pose_01)$
+2be37d5b9f754ed4bcc2d8f41b23a1d7 pitbull 1
+e185c3fd92b64c32b4515a32b29252fc chat_roux 1
