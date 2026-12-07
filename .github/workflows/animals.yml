@@ -5,6 +5,7 @@ on:
     paths:
       - .github/workflows/animals.yml
       - scripts/animals.txt
+      - scripts/keep-anims.mjs
   workflow_dispatch:
 
 permissions:
@@ -24,9 +25,10 @@ jobs:
           SKETCHFAB_TOKEN: ${{ secrets.SKETCHFAB_TOKEN }}
         run: |
           npm i -g @gltf-transform/cli@4.1.1
+          (cd scripts && npm i --no-save --no-package-lock @gltf-transform/core@4.1.1 @gltf-transform/extensions@4.1.1 @gltf-transform/functions@4.1.1)
           mkdir -p public/models/animals /tmp/sf
           echo "Animaux de compagnie (Sketchfab), licence vérifiée via l'API au téléchargement :" > public/models/animals/CREDITS.txt
-          grep -v '^#' scripts/animals.txt | while read -r uid name faces; do
+          grep -v '^#' scripts/animals.txt | while read -r uid name faces anims; do
             [ -z "$uid" ] && continue
             python3 - "$uid" "$name" <<'PY'
           import json, os, sys, urllib.request, zipfile, io
@@ -51,7 +53,7 @@ jobs:
           print(uid, name, lic, m['faceCount'], 'faces')
           PY
             src=$(ls /tmp/sf/$name/*.glb /tmp/sf/$name/scene.gltf 2>/dev/null | head -1)
-            gltf-transform copy "$src" /tmp/sf/$name.a.glb
+            if [ -n "$anims" ]; then node scripts/keep-anims.mjs "$src" /tmp/sf/$name.a.glb "$anims"; else gltf-transform copy "$src" /tmp/sf/$name.a.glb; fi
             gltf-transform weld /tmp/sf/$name.a.glb /tmp/sf/$name.b.glb
             gltf-transform simplify /tmp/sf/$name.b.glb /tmp/sf/$name.c.glb --ratio "$faces" --error 0.002
             gltf-transform resize /tmp/sf/$name.c.glb /tmp/sf/$name.d.glb --width 1024 --height 1024
@@ -65,5 +67,6 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add public/models/animals
+          git rm -q --cached --ignore-unmatch public/models/animals/shiba.glb; rm -f public/models/animals/shiba.glb
           git diff --cached --quiet || git commit -m "Animaux de compagnie : modèles Sketchfab CC BY allégés"
           git pull --rebase origin "${GITHUB_REF_NAME}" && git push origin HEAD:"${GITHUB_REF_NAME}"
