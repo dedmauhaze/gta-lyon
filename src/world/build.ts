@@ -1049,6 +1049,9 @@ export function buildRoads(
           // Fourche étroite entre deux voies du même ouvrage : ni parapet ni flanc (sinon double muret en pointe).
           const [fx, fz] = P(k - 1, out + 3), [f2x, f2z] = P(k, out + 3);
           if (onOtherDeck(ri, (fx + f2x) / 2, (fz + f2z) / 2, cy - ASPHALT_Y)) continue;
+          // Carrefour en tête de pont : une rue au sol au même niveau traverse le bord du tablier.
+          const onStreet = (x: number, z: number) => otherCarriageway(x, z, 0.3, ri) && Math.abs(terrainAt(x, z) - (cy - ASPHALT_Y)) < 1.2;
+          if (onStreet((ix + i2x) / 2, (iz + i2z) / 2) || onStreet(ox, oz)) continue;
           const gy0 = sampleHeight(g, mx, mz), gy1 = sampleHeight(g, m2x, m2z);
           if (!inWater(ox, oz) && cy - ASPHALT_Y - (gy0 + gy1) / 2 < 2) {
             // Abords en remblai : bordure de pierre jusqu'au sol, sans parapet.
