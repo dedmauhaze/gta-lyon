@@ -21,8 +21,12 @@ import { Walker } from './game/walker.ts';
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 
-/** Point de départ : quai de Saône, côté Presqu'île (le point de route le plus proche est utilisé). */
-const START = { x: -350, z: -120 };
+/**
+ * Point de départ : devant la porte des Enfants du Rhône (parc de la Tête d'Or, place du Général-Leclerc),
+ * voiture tournée vers la grille. On se pose sur la chaussée la plus proche de ce point.
+ */
+const START = { x: 1000, z: -2148 };
+const START_FACE = { x: 1025.6, z: -2164.6 };
 const FIXED_DT = 1 / 60;
 /** Attente maximale du photomaillage au démarrage (s) avant de laisser jouer quand même. */
 const PHOTO_WAIT = 30;
@@ -150,6 +154,34 @@ async function main() {
     cam.snap();
     return true;
   }
+  /** Pose la voiture sur la chaussée au plus près de (x, z), tournée si possible vers `face`. */
+  function placeOnRoad(x: number, z: number, face?: { x: number; z: number }) {
+    const p = tiles.nearestRoadPoint(x, z);
+    if (!p) return false;
+    let h = p[3];
+    if (face && Math.sin(h) * (face.x - p[0]) + Math.cos(h) * (face.z - p[2]) < 0) h += Math.PI;
+    car.place(p[0], p[1], p[2], h);
+    cam.snap();
+    return true;
+  }
+  /**
+   * Téléportation : pile sur le repère si le sol y est dégagé (hors bâtiment et hors de l'eau, à hauteur de la chaussée
+   * voisine), sinon sur le point de chaussée le plus proche ; en dernier recours, point d'apparition classique.
+   */
+  function placeAtWaypoint(x: number, z: number) {
+    const road = tiles.nearestRoadPoint(x, z);
+    if (!road) return spawn({ x, z });
+    const hit = world.castRay(new RAPIER.Ray({ x, y: 600, z }, { x: 0, y: -1, z: 0 }), 1200, true, undefined, undefined, undefined, car.body);
+    const gy = hit ? 600 - hit.timeOfImpact : null;
+    const dRoad = Math.hypot(road[0] - x, road[2] - z);
+    if (gy !== null && dRoad > 2 && !tiles.blockedAt(x, z) && Math.abs(gy - road[1]) < Math.min(3, 1.5 + dRoad * 0.04)) {
+      car.place(x, gy, z, road[3]);
+    } else {
+      car.place(road[0], road[1], road[2], road[3]);
+    }
+    cam.snap();
+    return true;
+  }
 
   // ----- À pied ------------------------------------------------------------
   const groundAt = (x: number, z: number, from = 600) => {
@@ -206,7 +238,7 @@ async function main() {
     setTimeout(() => { if (teleport) car.place(teleport.x, 200, teleport.z, 0); }, 150);
   }
   function finishTeleport(): boolean {
-    if (!teleport || teleport.t < 0.15 || !spawn(teleport)) return false;
+    if (!teleport || teleport.t < 0.15 || !placeAtWaypoint(teleport.x, teleport.z)) return false;
     car.setFrozen(false);
     acc = 0;
     teleport = null;
@@ -269,8 +301,8 @@ async function main() {
       // au bout du délai, on se pose sur la route chargée la plus proche.
       // Dès que la tuile visée est prête et qu'une route est proche, on part sans attendre les voisines.
       const here = tiles.isNearReady(teleport.x, teleport.z);
-      const ns = here ? tiles.nearestSpawn(teleport.x, teleport.z) : null;
-      const close = ns && Math.hypot(ns[0] - teleport.x, ns[2] - teleport.z) < 150;
+      const ns = here ? tiles.nearestRoadPoint(teleport.x, teleport.z, 150) : null;
+      const close = ns !== null;
       const { ready, total } = tiles.readiness();
       if ((here && (close || ready === total)) || teleport.t > TELEPORT_TIMEOUT) finishTeleport();
     }
@@ -283,7 +315,7 @@ async function main() {
       const { ready, total } = tiles.readiness();
       setLoading(`Chargement du quartier… ${ready}/${total}`, 0.15 + 0.85 * (ready / total));
       // On attend la tuile de départ et ses voisines immédiates.
-      if (ready >= Math.min(total, 5) && tiles.isNearReady(START.x, START.z) && spawn(START)) {
+      if (ready >= Math.min(total, 5) && tiles.isNearReady(START.x, START.z) && (placeOnRoad(START.x, START.z, START_FACE) || spawn(START))) {
         spawned = true;
       }
     } else if (startBtn.hidden && !started) {
