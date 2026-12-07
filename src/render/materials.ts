@@ -153,8 +153,9 @@ export function createBuildingMaterial(): THREE.MeshStandardNodeMaterial {
 
   // Coordonnées en mètres le long du mur ; taille réelle d'un carreau de texture par matériau.
   const wuv = uv();
-  const wallUV = wuv.div(bySlot(wallSlot, [2.6, 2.4, 2.8, 2.5, 3.2, 2.6, 1.3, 3.0]));
-  const facadeUV = wuv.div(13.0);
+  const wallUV = wuv.div(bySlot(wallSlot, [2.6, 2.4, 2.8, 2.5, 4.2, 2.8, 1.3, 3.0]));
+  // Façades photographiées : ~6 étages (3,3 m) par carreau, 8 pour la grille fine de Facade006.
+  const facadeUV = wuv.div(mix(float(19.5), float(26.0), step(2.5, facadeSlot)));
   const sample = (k: 'color' | 'normal' | 'roughness') =>
     mix(sampleAtlas(tex('wall', k), wallUV, wallSlot, 4, 2), sampleAtlas(tex('facade', k), facadeUV, facadeSlot, 2, 2), usePhoto);
   const albedo = sample('color').rgb;
@@ -162,7 +163,7 @@ export function createBuildingMaterial(): THREE.MeshStandardNodeMaterial {
   // Pierre, brique, béton et façades photographiées : couleur réelle du matériau, à peine teintée.
   const texVar = albedo.div(max(luminance(albedo), 0.05)).mul(luminance(albedo).div(0.55)).clamp(0, 2);
   const keepTex = mix(bySlot(wallSlot, [0, 0, 0, 0, 0.85, 0.9, 0.9, 0.75]), float(1), usePhoto);
-  const wallTint = mix(base.rgb.mul(mix(float(1), texVar, float(0.6))), albedo.mul(base.rgb.div(max(luminance(base.rgb), 0.05)).mul(0.25).add(0.75)), keepTex);
+  const wallTint = mix(base.rgb.mul(mix(float(1), texVar, float(0.6))), albedo.mul(base.rgb.div(max(luminance(base.rgb), 0.05)).mul(0.12).add(0.88)), keepTex);
   // Coulures sous les appuis de fenêtre (eau de pluie) : traînées verticales irrégulières qui s'estompent vers le bas.
   const streakN = mx_noise_float(vec3(uv().x.mul(6.0), uv().y.mul(0.4), seed.mul(10.0))).mul(0.5).add(0.5);
   const streak = band(f.x, float(0.5).sub(hw), float(0.5).add(hw), aa).mul(smoothstep(winBottom.sub(0.45), winBottom, f.y))
@@ -329,10 +330,10 @@ export function createBuildingMaterial(): THREE.MeshStandardNodeMaterial {
   const lit = step(0.55, hash(winSeed.mul(91.7))).mul(float(1).sub(closed));
   const warm = mix(vec3(1.0, 0.72, 0.42), vec3(0.85, 0.9, 1.0), step(0.85, winSeed));
   const shopGlow = ground.mul(1.6);
-  // Façades photographiées : les vitrages (pixels sombres) s'allument par bureaux (cases de 3 m × 3,4 m).
-  const officeId = floor(wuv.div(vec2(3.0, 3.4)));
+  // Façades photographiées : les vitrages (peu rugueux) s'allument travée par travée, sur la trame de la photo.
+  const officeId = floor(facadeUV.mul(vec2(bySlot(facadeSlot, [6, 4, 4, 14]), bySlot(facadeSlot, [6, 6, 6, 8]))));
   const officeLit = step(0.6, hash(officeId.x.mul(7.3).add(officeId.y.mul(113.0)).add(seed.mul(5113.0))));
-  const photoGlass = float(1).sub(smoothstep(0.06, 0.2, luminance(albedo))).mul(officeLit).mul(usePhoto).mul(float(1).sub(ground));
+  const photoGlass = float(1).sub(smoothstep(0.25, 0.5, texRough)).mul(officeLit).mul(usePhoto).mul(float(1).sub(ground));
   m.emissiveNode = warm.mul(windowMask.mul(lit.add(shopGlow)).add(photoGlass.mul(0.8)).mul(nightFactor).mul(isWallF).mul(float(1).sub(s5)).mul(1.4));
   return m;
 }
